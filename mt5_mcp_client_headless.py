@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 # mt5_mcp_client_headless.py
-# For MT5 native MCP server only
-# Copyright Su Nie | BSD-3C License | https://github.com/can87683
 
 """
 Pip requirements: requests
@@ -17,7 +15,6 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-
 import requests
 
 
@@ -64,7 +61,14 @@ class Mt5McpClientHeadless:
         "H4": 14400, "H6": 21600, "H8": 28800, "H12": 43200,
         "D1": 86400, "W1": 604800, "MN1": 2592000,
     }
+
     RANGE_BUFFER                = 2.0
+
+    RATES_SPAN_GROWTH           = 2.0
+    RATES_MAX_SPAN_DAYS         = 3650
+
+    HISTORY_RETRIES             = 30
+    HISTORY_RETRY_SEC           = 2.0
 
     AB_TIMEFRAMES               = ["M5", "M15", "H1", "H4", "D1", "W1"]
     AB_WANT                     = 10000
@@ -529,15 +533,21 @@ class Mt5McpClientHeadless:
 
     def get_chart_history(self, symbol, timeframe, datetime_from, datetime_to,
                           limit=100000):
-        payload = self._fetch_tool("get_chart_history", {
-            "symbol": symbol, "period": timeframe,
-            "datetime_from": datetime_from, "datetime_to": datetime_to,
-            "limit": limit,
-        })
-        if not payload.get("ok", False):
-            raise RuntimeError(
-                f"get_chart_history({symbol},{timeframe}): ok=false")
-        return payload.get("history", []) or []
+        for attempt in range(self.HISTORY_RETRIES):
+            if attempt:
+                time.sleep(self.HISTORY_RETRY_SEC)
+            payload = self._fetch_tool("get_chart_history", {
+                "symbol": symbol, "period": timeframe,
+                "datetime_from": datetime_from, "datetime_to": datetime_to,
+                "limit": limit,
+            })
+            if payload.get("ok", False):
+                return payload.get("history", []) or []
+            self.log(f"[MCP] get_chart_history({symbol},{timeframe}) "
+                     f"not ready {attempt + 1}/{self.HISTORY_RETRIES}: "
+                     f"{payload}")
+        raise RuntimeError(
+            f"get_chart_history({symbol},{timeframe}): {payload}")
 
     def get_rates(self, symbol, timeframe, count):
         seconds = self.BAR_SECONDS.get(timeframe)
@@ -545,14 +555,17 @@ class Mt5McpClientHeadless:
             raise ValueError(f"Unknown timeframe: {timeframe}")
         want = int(count)
         span = int(seconds * want * self.RANGE_BUFFER)
+        max_span = self.RATES_MAX_SPAN_DAYS * 86400
 
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        dt_from = now - timedelta(seconds=span)
-        dt_to = now + timedelta(days=1)
+        dt_to = (now + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
 
-        history = self.get_chart_history(
-            symbol, timeframe, dt_from.isoformat(), dt_to.isoformat())
-        return history[-want:] if len(history) > want else history
+        while True:
+            dt_from = (now - timedelta(seconds=span)).strftime("%Y-%m-%dT%H:%M:%S")
+            history = self.get_chart_history(symbol, timeframe, dt_from, dt_to)
+            if len(history) >= want or span >= max_span:
+                return history[-want:]
+            span = min(int(span * self.RATES_SPAN_GROWTH), max_span)
 
     def get_chart_ticks_history(self, symbol, datetime_from, datetime_to,
                                 limit=100000):

@@ -28,6 +28,8 @@ class Mt5McpClient(ctk.CTkFrame):
     LOG_FRAME_HEIGHT = 300
     LOG_AUTOSCROLL = True
     LOG_FLUSH_MS = 100
+    LOG_TAIL_CHARS = 500000
+    DEFAULT_CONFIG_PATH = "mt5_dual_client.ini"
 
     # ---- MCP defaults ----
     AUTO_CONNECT_DEFAULT = True
@@ -42,19 +44,13 @@ class Mt5McpClient(ctk.CTkFrame):
     CLIENT_NAME = ""
     CLIENT_VERSION = ""
     HTTP_TIMEOUT = 30.0
-    KEEP_ALIVE_INTERVAL_MS = 15000
-
-    KEEP_ALIVE_TIMEOUT_SEC      = 5.0
-    KEEP_ALIVE_MAX_FAILURES     = 3
-    RECONNECT_BACKOFF_MS        = (2000, 5000, 10000, 30000)
-    RECONNECT_MAX_ATTEMPTS      = 0
 
     _TOKEN_SALT = b"mcp_client_v1_token_obfuscation"
 
-    TITLE_FONT = ("Arial", 14, "bold")
-    UI_FONT = ("Arial", 12)
+    TITLE_FONT = ("TkDefaultFont", 14, "bold")
+    UI_FONT = ("TkDefaultFont", 12)
     MONO_FONT = ("Consolas", 12)
-    BUTTON_FONT = ("Arial", 12, "bold")
+    BUTTON_FONT = ("TkDefaultFont", 12, "bold")
     LOG_FONT = ("Consolas", 10)
 
     BG_COLOR = "#1c1c1c"
@@ -62,7 +58,7 @@ class Mt5McpClient(ctk.CTkFrame):
     TEXT_COLOR = "#ffffff"
 
     BUTTON_FG = "white"
-    BUTTON_BG = "dark blue"
+    BUTTON_BG = "blue"
     BUTTON_BORDER_WIDTH = 2
     BUTTON_ROUNDNESS = 5
 
@@ -80,8 +76,8 @@ class Mt5McpClient(ctk.CTkFrame):
     }
     RANGE_BUFFER = 2.0
 
-    MCP_TOOL_LIMIT          = 100000   # per-call output cap sent to MCP tools
-    MCP_PAGE_SIZE           = 10000    # bars per page when paging a wide window
+    MCP_TOOL_LIMIT = 100000
+    MCP_PAGE_SIZE = 10000
 
     # ------------------------------------------------------------------
     # Construction
@@ -114,11 +110,6 @@ class Mt5McpClient(ctk.CTkFrame):
         self.on_disconnect = None
 
         self._auto_connect_job = None
-        self._keep_alive_job = None
-        self._reconnect_job = None
-        self._reconnect_attempt = 0
-        self._keep_alive_failures = 0
-        self._last_ok_request = 0.0
         self._connect_in_flight = False
         self._closing = False
 
@@ -252,7 +243,7 @@ class Mt5McpClient(ctk.CTkFrame):
         conn_frame = ctk.CTkFrame(self, border_width=2, fg_color=self.BG_COLOR)
         conn_frame.pack(fill="x", padx=0, pady=0)
 
-        ctk.CTkLabel(conn_frame, text="MCP Connection",
+        ctk.CTkLabel(conn_frame, text="MT5 MCP Connection",
                      font=self.TITLE_FONT,
                      text_color=self.TITLE_COLOR,
                      anchor="w").pack(fill="x", padx=2, pady=2)
@@ -498,15 +489,14 @@ class Mt5McpClient(ctk.CTkFrame):
 
     def _on_auto_connect_change(self):
         state = self.auto_connect_var.get()
+        self.log(f"Auto Connect {'enabled' if state else 'disabled'}")
         if state:
-            self.log("Auto Connect enabled")
             if self._auto_connect_job:
                 self.after_cancel(self._auto_connect_job)
                 self._auto_connect_job = None
             self._auto_connect_job = self.after(
                 self.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check)
         else:
-            self.log("Auto Connect disabled")
             if self._auto_connect_job:
                 self.after_cancel(self._auto_connect_job)
                 self._auto_connect_job = None
@@ -532,6 +522,9 @@ class Mt5McpClient(ctk.CTkFrame):
             return
         ts = datetime.now().strftime("%H:%M:%S")
         self.conn_info.insert("end", f"[{ts}] {message}\n")
+        length = int(self.conn_info.index("end-1c").split(".")[0])
+        if length > self.LOG_TAIL_CHARS:
+            self.conn_info.delete("1.0", f"{length - self.LOG_TAIL_CHARS}.0")
         if self.LOG_AUTOSCROLL:
             self.conn_info.see("end")
 
@@ -570,8 +563,7 @@ class Mt5McpClient(ctk.CTkFrame):
             return
         if (self.auto_connect_var.get()
                 and not self.connected
-                and not self._connect_in_flight
-                and self._reconnect_job is None):
+                and not self._connect_in_flight):
             self._manual_connect()
         self._auto_connect_job = self.after(
             self.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check)
@@ -591,13 +583,7 @@ class Mt5McpClient(ctk.CTkFrame):
             return
         self.mcp_disconnect()
         self._update_connection_status(False)
-        self._reconnect_attempt = 0
-        self.log("MCP disconnected — "
-                 + ("auto-reconnect armed"
-                    if self.auto_connect_var.get()
-                    else "stays disconnected (Auto Connect off)"))
-        if self.auto_connect_var.get():
-            self._schedule_reconnect()
+        self.log("MCP disconnected")
 
     # ------------------------------------------------------------------
     # Tool views
@@ -661,12 +647,14 @@ class Mt5McpClient(ctk.CTkFrame):
         self.conn_info.see("end")
 
     def _unwrap_tool_text(self, envelope, label):
-        if envelope is None:
-            raise RuntimeError(f"{label}: empty response")
         if envelope.get("isError"):
-            text = envelope["content"][0]["text"]
+            content = envelope.get("content") or []
+            text = content[0].get("text", "") if content else "(no detail)"
             raise RuntimeError(f"{label}: MCP tool error: {text}")
-        text = envelope["content"][0]["text"]
+        content = envelope.get("content") or []
+        if not content:
+            raise RuntimeError(f"{label}: MCP tool returned empty content")
+        text = content[0].get("text", "")
         if not text:
             raise RuntimeError(f"{label}: empty tool payload")
         return json.loads(text)
@@ -711,16 +699,13 @@ class Mt5McpClient(ctk.CTkFrame):
 
     def stop(self):
         self._closing = True
-        self._stop_keep_alive()
         if self._log_flush_job:
             self.after_cancel(self._log_flush_job)
             self._log_flush_job = None
         self._log_pending.clear()
-        for attr in ("_auto_connect_job", "_reconnect_job"):
-            job = getattr(self, attr, None)
-            if job:
-                self.after_cancel(job)
-                setattr(self, attr, None)
+        if self._auto_connect_job:
+            self.after_cancel(self._auto_connect_job)
+            self._auto_connect_job = None
         self.connected = False
         self.session_id = None
 
@@ -825,29 +810,31 @@ class Mt5McpClient(ctk.CTkFrame):
         return True
 
     def mcp_disconnect(self):
-        self._stop_keep_alive()
         self.connected = False
         self.session_id = None
-        self._keep_alive_failures = 0
 
     def mcp_rpc(self, method: str, params: dict = None) -> dict:
-        req_id = int(datetime.now().timestamp() * 1000)
+        req_id = int(datetime.now().timestamp() * 1_000_000)
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method,
                    "params": params or {}}
         try:
             r = self._mcp_raw_post(payload)
         except Exception as e:
+            self.connected = False
+            self.session_id = None
             self.log(f"[MCP] {method} -> {e}")
-            return None
+            raise RuntimeError(f"{method}: transport error: {e}") from e
         if r.status_code != 200:
+            self.connected = False
+            self.session_id = None
             self.log(f"[MCP] {method} -> HTTP {r.status_code}")
-            return None
+            raise RuntimeError(f"{method}: HTTP {r.status_code}")
         body = self._mcp_parse_response(r, request_id=req_id)
         if not body:
-            return None
+            raise RuntimeError(f"{method}: empty/unmatched response body")
         if "error" in body:
             self.log(f"[MCP] {method} error: {body['error']}")
-            return None
+            raise RuntimeError(f"{method}: RPC error: {body['error']}")
         return body.get("result")
 
     def mcp_list_tools(self) -> list:
@@ -865,88 +852,6 @@ class Mt5McpClient(ctk.CTkFrame):
     def mcp_list_prompts(self) -> list:
         result = self.mcp_rpc("prompts/list", {})
         return result["prompts"] if result and "prompts" in result else []
-
-    # ------------------------------------------------------------------
-    # Keep-alive / reconnect
-    # ------------------------------------------------------------------
-
-    def _start_keep_alive(self):
-        self._stop_keep_alive()
-        self._keep_alive_failures = 0
-        self._keep_alive_job = self.after(
-            self.KEEP_ALIVE_INTERVAL_MS, self._keep_alive_check)
-
-    def _stop_keep_alive(self):
-        if self._keep_alive_job:
-            self.after_cancel(self._keep_alive_job)
-            self._keep_alive_job = None
-
-    def _keep_alive_check(self):
-        self._keep_alive_job = None
-        if self._closing or not self.connected:
-            return
-
-        def worker():
-            resp = self._mcp_raw_post(
-                {"jsonrpc": "2.0", "id": int(time.time() * 1000),
-                 "method": "ping"},
-                timeout=self.KEEP_ALIVE_TIMEOUT_SEC)
-            ok = resp.status_code == 200
-            self.after(0, self._on_keep_alive_result, ok)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_keep_alive_error(self, e: Exception):
-        self.log(f"Keep-alive probe failed: {e}")
-        self._on_keep_alive_result(False)
-
-    def _on_keep_alive_result(self, ok: bool):
-        if not self.connected or self._closing:
-            return
-        if ok:
-            self._keep_alive_failures = 0
-            self._reconnect_attempt = 0
-            self._keep_alive_job = self.after(
-                self.KEEP_ALIVE_INTERVAL_MS, self._keep_alive_check)
-            return
-        self._keep_alive_failures += 1
-        self.log(f"Keep-alive failure {self._keep_alive_failures}/"
-                 f"{self.KEEP_ALIVE_MAX_FAILURES}")
-        if self._keep_alive_failures >= self.KEEP_ALIVE_MAX_FAILURES:
-            self.log("MCP connection declared dead — starting reconnect")
-            self._stop_keep_alive()
-            self.mcp_disconnect()
-            self._update_connection_status(False)
-            self._schedule_reconnect()
-            return
-        self._keep_alive_job = self.after(
-            max(1000, self.KEEP_ALIVE_INTERVAL_MS // 2),
-            self._keep_alive_check)
-
-    def _schedule_reconnect(self):
-        if self._reconnect_job:
-            return
-        if not self.auto_connect_var.get():
-            self.log("Auto-connect off — not reconnecting")
-            return
-        if (self.RECONNECT_MAX_ATTEMPTS
-                and self._reconnect_attempt >= self.RECONNECT_MAX_ATTEMPTS):
-            self.log("Reconnect attempts exhausted")
-            return
-        delay = self.RECONNECT_BACKOFF_MS[
-            min(self._reconnect_attempt, len(self.RECONNECT_BACKOFF_MS) - 1)]
-        self._reconnect_attempt += 1
-        self.log(f"Reconnect attempt {self._reconnect_attempt} in {delay} ms")
-        self._reconnect_job = self.after(delay, self._do_reconnect)
-
-    def _do_reconnect(self):
-        self._reconnect_job = None
-        if self.connected or self._closing:
-            return
-        if self._connect_in_flight:
-            self._schedule_reconnect()
-            return
-        self._manual_connect()
 
     # ==================================================================
     # Public MCP tool API
