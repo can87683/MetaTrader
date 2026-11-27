@@ -2,26 +2,27 @@
 # mt5_fetch_mcp.py
 # Copyright Su Nie | BSD-3C License | https://github.com/can87683
 
+"""customtkinter==5.2.2 requests==2.31.0 setproctitle==1.3.3"""
 
-"""customtkinter==5.2.2 requests==2.32.3"""
+import os
+import sys
+import setproctitle
+setproctitle.setproctitle(os.path.basename(sys.argv[0]))
 
 import base64
 import configparser
 import csv
 import hashlib
 import json
-import os
 import re
 import shutil
 import socket
-import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tkinter import filedialog, messagebox
-
+from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 import requests
 import tkinter as tk
@@ -167,152 +168,39 @@ class Config:
         )
 
 
-class LogFrame(ctk.CTkFrame):
-    """Shared bottom log; also acts as the log_callback target."""
+class Mt5McpClient:
+    """Pure-python MCP client. No GUI widgets. Thread-safe via lock."""
 
-    TITLE_FONT = ("Arial", 14, "bold")
-    TITLE_COLOR = "yellow"
-    MONO_FONT = ("Consolas", 12)
-    COLOR_BORDER = Config.COLOR_BORDER
-    BORDER_WIDTH = Config.BORDER_WIDTH
-    LOG_BG_COLOR = "black"
-    CLEAR_SENTINEL = "__clear__"
-
-    def __init__(self, master, **kwargs):
-        super().__init__(
-            master,
-            border_width=self.BORDER_WIDTH,
-            border_color=self.COLOR_BORDER,
-            **kwargs,
-        )
-
-        ctk.CTkLabel(
-            self, text="Log",
-            font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w",
-        ).pack(fill="x", padx=6, pady=(6, 2))
-
-        self.log_text = ctk.CTkTextbox(
-            self, font=self.MONO_FONT, wrap="word", border_width=0,
-            fg_color=self.LOG_BG_COLOR,
-        )
-        self.log_text.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        self.log_text.configure(state="disabled")
-
-        menu = tk.Menu(self.log_text, tearoff=0)
-        menu.add_command(label="Copy", command=self.copy)
-        menu.add_command(label="Clear", command=self.clear)
-        self.log_text.bind(
-            "<Button-3>",
-            lambda event: menu.tk_popup(event.x_root, event.y_root),
-        )
-
-    def append(self, message):
-        if message == self.CLEAR_SENTINEL:
-            self.clear()
-            return
-        box = self.log_text
-        box.configure(state="normal")
-
-        at_bottom = box.yview()[1] >= 0.999
-        box.insert("end", f"{message}\n")
-        lines = int(box.index("end-1c").split(".")[0])
-        if lines > Config.LOG_MAX_LINES:
-            box.delete("1.0", f"{lines - Config.LOG_MAX_LINES}.0")
-        if at_bottom:
-            box.see("end")
-        box.configure(state="disabled")
-
-    def copy(self):
-        text = (
-            self.log_text.selection_get()
-            if self.log_text.tag_ranges("sel")
-            else self.log_text.get("1.0", "end-1c")
-        )
-        self.clipboard_clear()
-        self.clipboard_append(text)
-
-    def clear(self):
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
-
-
-class Mt5McpClient(ctk.CTkFrame):
-    """MCP connection frame with token obfuscation and tool discovery."""
-
-    # --- editable constants ---
+    AUTO_CONNECT_DEFAULT = True
+    AUTO_CONNECT_DELAY_MS = 500
+    AUTO_CONNECT_INTERVAL_MS = 5000
     DEFAULT_SERVER_IP = "127.0.0.1"
     DEFAULT_PORT = "22346"
     DEFAULT_ENDPOINT = "/mcp"
     DEFAULT_TOKEN = ""
+    SCHEME = "http"
+    PROTOCOL_VERSION = "2024-11-05"
+    CLIENT_NAME = ""
+    CLIENT_VERSION = ""
+    HTTP_TIMEOUT = 30.0
 
     _TOKEN_SALT = b"mcp_client_v1_token_obfuscation"
 
-    SCHEME = "http"
-    PROTOCOL_VERSION = "2024-11-05"
-    CLIENT_NAME = "mcp_tab"
-    CLIENT_VERSION = "1.0.0"
-    HTTP_TIMEOUT = 30.0
+    BAR_SECONDS = {
+        "M1": 60, "M2": 120, "M3": 180, "M4": 240, "M5": 300,
+        "M6": 360, "M10": 600, "M12": 720, "M15": 900, "M20": 1200,
+        "M30": 1800, "H1": 3600, "H2": 7200, "H3": 10800,
+        "H4": 14400, "H6": 21600, "H8": 28800, "H12": 43200,
+        "D1": 86400, "W1": 604800, "MN1": 2592000,
+    }
+    RANGE_BUFFER = 2.0
 
-    AUTO_CONNECT_DEFAULT = True
-    AUTO_CONNECT_INTERVAL_MS = 10000
-    KEEP_ALIVE_INTERVAL_MS = 15000
-    RPC_LOG_LIMIT = 20
+    MCP_TOOL_LIMIT = 100000
+    MCP_PAGE_SIZE = 10000
 
     DEFAULT_BLACKLIST = ""
 
-    TITLE_FONT = ("Arial", 14, "bold")
-    TITLE_COLOR = "yellow"
-    UI_FONT = ("Arial", 12)
-    MONO_FONT = ("Consolas", 12)
-    BUTTON_FONT = ("Arial", 12, "bold")
-
-    COLOR_CONNECT = "#2196F3"
-    COLOR_DISCONNECT = "#F44336"
-    COLOR_CAPABILITIES = "#9C27B0"
-    COLOR_SYMBOLS = "#FF9800"
-    COLOR_SCHEMA = "#00897B"
-    COLOR_TOKEN_CLEAN = "#455A64"
-    COLOR_TOKEN_SAVE = "#2E7D32"
-    COLOR_TOKEN_CLEAR = "#B71C1C"
-    COLOR_CLEAR_LOG = "#546E7A"
-    COLOR_STATUS_OK = "#4CAF50"
-    COLOR_STATUS_BAD = "#F44336"
-
-    COLOR_BORDER = Config.COLOR_BORDER
-    BORDER_WIDTH = Config.BORDER_WIDTH
-
-    LOG_FRAME_HEIGHT = 0
-    LOG_AUTOSCROLL = True
-
-    FRAME_W = 640
-    FRAME_H = 160
-
-    DEFAULT_CONFIG_PATH = "mt5_dual_client.ini"
-
-    def __init__(self, master, config_path=None, log_callback=None, **kwargs):
-        super().__init__(
-            master,
-            border_width=self.BORDER_WIDTH,
-            border_color=self.COLOR_BORDER,
-            **kwargs,
-        )
-        if config_path is None:
-            config_path = self.DEFAULT_CONFIG_PATH
-        self.ini_path = config_path
-        self.log_callback = log_callback
-
-        self.scheme = self.SCHEME
-        self.server_ip = self.DEFAULT_SERVER_IP
-        self.port = self.DEFAULT_PORT
-        self.endpoint = self.DEFAULT_ENDPOINT
-        self.token = self.DEFAULT_TOKEN
-        self.connected = False
-        self.protocol_version = None
-        self.server_info = None
-        self.session_id = None
-        self.on_connect_success = None
-
+    def __init__(self, config_path=None):
         if config_path is None:
             script_name = os.path.splitext(os.path.basename(__file__))[0]
             config_path = os.path.join(
@@ -324,34 +212,35 @@ class Mt5McpClient(ctk.CTkFrame):
         if os.path.exists(self.ini_path):
             self.ini.read(self.ini_path, encoding="utf-8")
 
-        self._auto_connect_job = None
-        self._keep_alive_job = None
+        self.scheme = self.SCHEME
+        self.server_ip = self.DEFAULT_SERVER_IP
+        self.port = self.DEFAULT_PORT
+        self.endpoint = self.DEFAULT_ENDPOINT
+        self.token = self.DEFAULT_TOKEN
+        self.connected = False
+        self.protocol_version = None
+        self.server_info = None
+        self.session_id = None
+        self.on_connect_success = None
+        self.on_disconnect = None
+        self.log_callback = None
+
+        self.market_watch_only = True
+        self.blacklist_enabled = True
+        self.blacklist_raw = self.DEFAULT_BLACKLIST
+
         self._closing = False
-        self._connecting = False
-        self._rpc_inflight = 0
-        self._tool_map = {}
-        self._tool_registry = {}
+        self._lock = threading.Lock()
 
         self._load_state()
-        self._build_ui()
 
-        self.configure(width=self.FRAME_W, height=self.FRAME_H)
-        self.pack_propagate(False)
-        self.grid_propagate(False)
-
-        if self.auto_connect_var.get():
-            self._auto_connect_job = self.after(
-                self.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check,
-            )
-
-        self._keep_alive_job = self.after(
-            self.KEEP_ALIVE_INTERVAL_MS, self._keep_alive_check,
-        )
+    # ------------------------------------------------------------------
+    # Token obfuscation (local-only, NOT cryptographic)
+    # ------------------------------------------------------------------
 
     @classmethod
     def _derive_key(cls) -> bytes:
-        node = os.uname().nodename if hasattr(os, "uname") else socket.gethostname()
-        material = cls._TOKEN_SALT + node.encode("utf-8", "ignore")
+        material = cls._TOKEN_SALT + socket.gethostname().encode("utf-8", "ignore")
         return hashlib.sha256(material).digest()
 
     @classmethod
@@ -374,71 +263,52 @@ class Mt5McpClient(ctk.CTkFrame):
         data = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))
         return data.decode("utf-8")
 
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
     def _load_state(self):
         if not self.ini.has_section("mcp"):
             self.ini.add_section("mcp")
-
-        self.server_ip_var = ctk.StringVar(
-            value=self.ini.get("mcp", "server_ip", fallback=self.DEFAULT_SERVER_IP),
-        )
-        self.port_var = ctk.StringVar(
-            value=self.ini.get("mcp", "port", fallback=self.DEFAULT_PORT),
-        )
-        self.endpoint_var = ctk.StringVar(
-            value=self.ini.get("mcp", "endpoint", fallback=self.DEFAULT_ENDPOINT),
-        )
-        self.token_var = ctk.StringVar(
-            value=self.decrypt_token(
-                self.ini.get("mcp", "token", fallback=self.DEFAULT_TOKEN),
-            ),
-        )
-        self.auto_connect_var = ctk.BooleanVar(
-            value=self.ini.getboolean(
-                "mcp", "auto_connect", fallback=self.AUTO_CONNECT_DEFAULT,
-            ),
-        )
-        self.market_watch_only_var = ctk.BooleanVar(
-            value=self.ini.getboolean("mcp", "market_watch_only", fallback=True),
-        )
-        self.blacklist_enabled_var = ctk.BooleanVar(
-            value=self.ini.getboolean("mcp", "blacklist_enabled", fallback=True),
-        )
-        self.blacklist_var = ctk.StringVar(
-            value=self.ini.get("mcp", "blacklist", fallback=self.DEFAULT_BLACKLIST),
-        )
+        self.server_ip = self.ini.get("mcp", "server_ip", fallback=self.DEFAULT_SERVER_IP)
+        self.port = self.ini.get("mcp", "port", fallback=self.DEFAULT_PORT)
+        self.endpoint = self.ini.get("mcp", "endpoint", fallback=self.DEFAULT_ENDPOINT)
+        self.token = self.decrypt_token(
+            self.ini.get("mcp", "token", fallback=self.DEFAULT_TOKEN))
+        self.auto_connect = self.ini.getboolean("mcp", "auto_connect",
+                                                fallback=self.AUTO_CONNECT_DEFAULT)
+        self.market_watch_only = self.ini.getboolean("mcp", "market_watch_only", fallback=True)
+        self.blacklist_enabled = self.ini.getboolean("mcp", "blacklist_enabled", fallback=True)
+        self.blacklist_raw = self.ini.get("mcp", "blacklist", fallback=self.DEFAULT_BLACKLIST)
 
     def _atomic_write_ini(self):
         disk = configparser.ConfigParser()
         if os.path.exists(self.ini_path):
             disk.read(self.ini_path, encoding="utf-8")
-
         if not disk.has_section("mcp"):
             disk.add_section("mcp")
-        if self.ini.has_section("mcp"):
-            for key, value in self.ini.items("mcp"):
-                disk.set("mcp", key, value)
+        for k, v in self.ini.items("mcp"):
+            disk.set("mcp", k, v)
 
-        preferred = ["mcp", "Log", "Window"]
+        preferred = ["mcp", "Log", "Window", "Fetch"]
         ordered = configparser.ConfigParser()
         ordered.optionxform = str
-
         for sect in preferred:
             if disk.has_section(sect):
                 ordered.add_section(sect)
-                for key, value in disk.items(sect):
-                    ordered.set(sect, key, value)
-
+                for k, v in disk.items(sect):
+                    ordered.set(sect, k, v)
         for sect in disk.sections():
             if sect in preferred:
                 continue
             ordered.add_section(sect)
-            for key, value in disk.items(sect):
-                ordered.set(sect, key, value)
+            for k, v in disk.items(sect):
+                ordered.set(sect, k, v)
 
-        directory = os.path.dirname(os.path.abspath(self.ini_path)) or "."
-        fd, tmp = tempfile.mkstemp(prefix=".mcp_", suffix=".ini", dir=directory)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            ordered.write(handle)
+        dirn = os.path.dirname(os.path.abspath(self.ini_path)) or "."
+        fd, tmp = tempfile.mkstemp(prefix=".mcp_", suffix=".ini", dir=dirn)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            ordered.write(f)
         if os.name == "posix":
             os.chmod(tmp, 0o600)
         os.replace(tmp, self.ini_path)
@@ -452,494 +322,42 @@ class Mt5McpClient(ctk.CTkFrame):
         for key in list(self.ini["mcp"].keys()):
             if key not in allowed:
                 self.ini.remove_option("mcp", key)
-
-        self.ini.set("mcp", "server_ip", self.server_ip_var.get())
-        self.ini.set("mcp", "port", self.port_var.get())
-        self.ini.set("mcp", "endpoint", self.endpoint_var.get())
-        self.ini.set("mcp", "token", self.encrypt_token(self.token_var.get()))
-        self.ini.set("mcp", "auto_connect", str(self.auto_connect_var.get()))
-        self.ini.set(
-            "mcp", "market_watch_only", str(self.market_watch_only_var.get()),
-        )
-        self.ini.set(
-            "mcp", "blacklist_enabled", str(self.blacklist_enabled_var.get()),
-        )
-        self.ini.set("mcp", "blacklist", self.blacklist_var.get())
+        self.ini.set("mcp", "server_ip", self.server_ip)
+        self.ini.set("mcp", "port", self.port)
+        self.ini.set("mcp", "endpoint", self.endpoint)
+        self.ini.set("mcp", "token", self.encrypt_token(self.token))
+        self.ini.set("mcp", "auto_connect", str(self.auto_connect))
+        self.ini.set("mcp", "market_watch_only", str(self.market_watch_only))
+        self.ini.set("mcp", "blacklist_enabled", str(self.blacklist_enabled))
+        self.ini.set("mcp", "blacklist", self.blacklist_raw)
         self._atomic_write_ini()
 
-    def _build_ui(self):
-        self._build_connection_section()
-        self._build_log_section()
-
-    def _build_connection_section(self):
-        conn_frame = ctk.CTkFrame(self)
-        conn_frame.pack(fill="x", padx=2, pady=2)
-
-        ctk.CTkLabel(
-            conn_frame, text="MT5 Fetch MCP ",
-            font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w",
-        ).pack(fill="x", padx=2, pady=2)
-
-        self._build_server_row(conn_frame)
-        self._build_token_row(conn_frame)
-        self._build_options_row(conn_frame)
-        self._build_buttons_row(conn_frame)
-
-    def _build_server_row(self, parent):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=2, pady=2)
-
-        ctk.CTkLabel(row, text="Server IP:", font=self.UI_FONT).pack(side="left", padx=2)
-        ctk.CTkEntry(
-            row, textvariable=self.server_ip_var,
-            width=100, font=self.UI_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkLabel(row, text="Port:", font=self.UI_FONT).pack(side="left", padx=2)
-        ctk.CTkEntry(
-            row, textvariable=self.port_var,
-            width=80, font=self.UI_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkLabel(row, text="Endpoint:", font=self.UI_FONT).pack(side="left", padx=2)
-        ctk.CTkEntry(
-            row, textvariable=self.endpoint_var,
-            width=80, font=self.UI_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-    def _build_token_row(self, parent):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=2, pady=2)
-
-        ctk.CTkLabel(row, text="Token:", font=self.UI_FONT).pack(side="left", padx=2)
-
-        self.token_entry = ctk.CTkEntry(
-            row, textvariable=self.token_var,
-            show="*", font=self.UI_FONT, border_width=2,
-        )
-        self.token_entry.pack(side="left", fill="x", expand=True, padx=2)
-
-        self.token_visible = False
-        self.token_toggle = ctk.CTkButton(
-            row, text="👁", width=30, font=self.UI_FONT, border_width=2,
-            command=self.toggle_token,
-        )
-        self.token_toggle.pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="🧹 Clean", width=70, font=self.UI_FONT, border_width=2,
-            fg_color=self.COLOR_TOKEN_CLEAN, text_color="white",
-            command=self.clean_token_entry,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="💾 Save", width=70, font=self.UI_FONT, border_width=2,
-            fg_color=self.COLOR_TOKEN_SAVE, text_color="white",
-            command=self.save_token,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="🗑", width=30, font=self.UI_FONT, border_width=2,
-            fg_color=self.COLOR_TOKEN_CLEAR, text_color="white",
-            command=self.clear_saved_token,
-        ).pack(side="left", padx=2)
-
-    def _build_options_row(self, parent):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=2, pady=2)
-
-        ctk.CTkCheckBox(
-            row, text="Market Watch Only",
-            variable=self.market_watch_only_var,
-            font=self.UI_FONT,
-            command=self._on_options_change,
-        ).pack(side="left", padx=(2, 12))
-
-        ctk.CTkCheckBox(
-            row, text="Blacklist:",
-            variable=self.blacklist_enabled_var,
-            font=self.UI_FONT,
-            command=self._on_options_change,
-        ).pack(side="left", padx=2)
-
-        self.blacklist_entry = ctk.CTkEntry(
-            row, textvariable=self.blacklist_var,
-            font=self.UI_FONT, border_width=2,
-            placeholder_text="SYMBOL1,SYMBOL2,SYMBOL3",
-        )
-        self.blacklist_entry.pack(side="left", fill="x", expand=True, padx=2)
-        self.blacklist_entry.bind("<Return>", self._on_blacklist_edit)
-        self.blacklist_entry.bind("<FocusOut>", self._on_blacklist_edit)
-
-    def _build_buttons_row(self, parent):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=2, pady=2)
-
-        self.auto_connect_cb = ctk.CTkCheckBox(
-            row, text="Auto Connect",
-            variable=self.auto_connect_var, font=self.UI_FONT,
-            command=self._on_auto_connect_change,
-        )
-        self.auto_connect_cb.pack(side="left", padx=2)
-
-        self.connect_btn = ctk.CTkButton(
-            row, text="Connect", command=self._manual_connect,
-            width=100, fg_color=self.COLOR_CONNECT, text_color="white",
-            font=self.BUTTON_FONT, border_width=2,
-        )
-        self.connect_btn.pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="List Capabilities",
-            command=self._list_mcp_tools,
-            width=130, fg_color=self.COLOR_CAPABILITIES, text_color="white",
-            font=self.BUTTON_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="Symbols",
-            command=self._show_marketwatch_symbols,
-            width=80, fg_color=self.COLOR_SYMBOLS, text_color="white",
-            font=self.BUTTON_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="Schema",
-            command=self._show_tool_schemas,
-            width=80, fg_color=self.COLOR_SCHEMA, text_color="white",
-            font=self.BUTTON_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        ctk.CTkButton(
-            row, text="Clear Log", command=self._clear_log,
-            width=80, fg_color=self.COLOR_CLEAR_LOG, text_color="white",
-            font=self.BUTTON_FONT, border_width=2,
-        ).pack(side="left", padx=2)
-
-        self.conn_status_dot = ctk.CTkLabel(
-            row, text="●", text_color=self.COLOR_STATUS_BAD,
-            font=self.UI_FONT,
-        )
-        self.conn_status_dot.pack(side="left", padx=6)
-
-    def _build_log_section(self):
-        self.log_frame = ctk.CTkFrame(
-            self, height=self.LOG_FRAME_HEIGHT,
-        )
-        self.log_frame.pack(fill="x", expand=False, padx=2, pady=2)
-        self.log_frame.pack_propagate(False)
-
-        self.conn_info = ctk.CTkTextbox(
-            self.log_frame, font=self.MONO_FONT, wrap="word", border_width=2,
-        )
-        self.conn_info.pack(fill="both", expand=True, padx=2, pady=2)
-        self.conn_info.insert("1.0", "MCP Connection Log\n" + "=" * 50 + "\n")
-        self.conn_info.configure(state="disabled")
-
-        menu = tk.Menu(self.conn_info, tearoff=0)
-        menu.add_command(label="Copy", command=self._copy_log)
-        menu.add_command(label="Clear", command=self._clear_log)
-        self.conn_info.bind(
-            "<Button-3>",
-            lambda event: menu.tk_popup(event.x_root, event.y_root),
-        )
-
-    def _render_conn_info(self, text):
-        self.conn_info.configure(state="normal")
-        self.conn_info.insert("end", text)
-        self.conn_info.see("end")
-        self.conn_info.configure(state="disabled")
-
-    def toggle_token(self):
-        self.token_visible = not self.token_visible
-        if self.token_visible:
-            self.token_entry.configure(show="")
-            self.token_toggle.configure(text="🙈")
-        else:
-            self.token_entry.configure(show="*")
-            self.token_toggle.configure(text="👁")
-
-    def clean_token_entry(self):
-        self.token_var.set("")
-        self.token_entry.focus_set()
-        self.log("🧹 Token entry cleared (saved token untouched)")
-
-    def save_token(self):
-        self.ini.set(
-            "mcp", "token",
-            self.encrypt_token(self.token_var.get().strip()),
-        )
-        self._atomic_write_ini()
-        self.log("🔑 Token saved (obfuscated)")
-
-    def clear_saved_token(self):
-        self.token_var.set("")
-        self.ini.set("mcp", "token", "")
-        self._atomic_write_ini()
-        self.log("🗑️ Saved token cleared")
-
-    def _copy_log(self):
-        text = (
-            self.conn_info.selection_get()
-            if self.conn_info.tag_ranges("sel")
-            else self.conn_info.get("1.0", "end-1c")
-        )
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.log("✅ Log copied")
-
-    def _clear_log(self):
-        self.conn_info.configure(state="normal")
-        self.conn_info.delete("1.0", "end")
-        self.conn_info.insert("1.0", "MCP Connection Log\n" + "=" * 50 + "\n")
-        self.conn_info.configure(state="disabled")
+    def _log(self, message):
+        ts = datetime.now().strftime("%H:%M:%S")
+        formatted = f"[{ts}] {message}"
         if self.log_callback:
-            self.log_callback(LogFrame.CLEAR_SENTINEL)
+            self.log_callback(formatted)
 
-    def _on_auto_connect_change(self):
-        state = self.auto_connect_var.get()
-        if state:
-            self.log("Auto Connect enabled")
-            if self._auto_connect_job:
-                self.after_cancel(self._auto_connect_job)
-                self._auto_connect_job = None
-            self._auto_connect_job = self.after(
-                self.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check,
-            )
-        else:
-            self.log("Auto Connect disabled")
-            if self._auto_connect_job:
-                self.after_cancel(self._auto_connect_job)
-                self._auto_connect_job = None
-        self.save_state()
-
-    def _on_options_change(self):
-        mw = "ON" if self.market_watch_only_var.get() else "OFF"
-        bl = "ON" if self.blacklist_enabled_var.get() else "OFF"
-        self.log(f"Market Watch Only: {mw}  |  Blacklist: {bl}")
-        self.save_state()
-
-    def _on_blacklist_edit(self, event=None):
-        self.save_state()
-
-    def _parse_blacklist(self):
-        if not self.blacklist_enabled_var.get():
-            return set()
-        raw = self.blacklist_var.get() or ""
-        return {s.strip() for s in raw.split(",") if s.strip()}
-
-    def log(self, message):
-        if self._closing:
-            return
-
-        self._render_conn_info(
-            f"[{datetime.now().strftime('%H:%M:%S')}] {message}\n",
-        )
-
-        if self.log_callback:
-            self.log_callback(message)
-
-    def _manual_connect(self):
-        if self._connecting:
-            return
-        self._connecting = True
-        try:
-            self.mcp_configure(
-                self.server_ip_var.get().strip(),
-                self.port_var.get().strip(),
-                self.endpoint_var.get().strip(),
-                self.token_var.get().strip(),
-            )
-            success = self.mcp_connect()
-            self._update_connection_status(success)
-        finally:
-            self._connecting = False
-
-    def _auto_connect_check(self):
-        if self._closing:
-            return
-        if self.auto_connect_var.get() and not self.connected and not self._connecting:
-            try:
-                self._manual_connect()
-            except Exception as exc:
-                self.log(f"❌ auto-connect failed: {exc}")
-        self._auto_connect_job = self.after(
-            self.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check,
-        )
-
-    def _keep_alive_check(self):
-        if self._closing:
-            return
-        if self.connected and self._rpc_inflight == 0:
-            try:
-                self.mcp_rpc("ping", {})
-            except Exception as exc:
-                self.log(f"❌ keep-alive: {exc}")
-                self.connected = False
-                self.session_id = None
-                self._update_connection_status(False)
-        self._keep_alive_job = self.after(
-            self.KEEP_ALIVE_INTERVAL_MS, self._keep_alive_check,
-        )
-
-    def _update_connection_status(self, connected: bool):
-        if connected:
-            self.conn_status_dot.configure(text_color=self.COLOR_STATUS_OK)
-            self.connect_btn.configure(
-                text="Disconnect",
-                fg_color=self.COLOR_DISCONNECT,
-                command=self._disconnect,
-            )
-        else:
-            self.conn_status_dot.configure(text_color=self.COLOR_STATUS_BAD)
-            self.connect_btn.configure(
-                text="Connect",
-                fg_color=self.COLOR_CONNECT,
-                command=self._manual_connect,
-            )
-
-    def _disconnect(self):
-        self.mcp_disconnect()
-        self._update_connection_status(False)
-
-    def _list_mcp_tools(self):
-        if not self.connected:
-            raise RuntimeError("List Capabilities: not connected")
-
-        self.log("Fetching server capabilities...")
-        tools = self.mcp_list_tools()
-        resources = self.mcp_list_resources()
-        prompts = self.mcp_list_prompts()
-
-        lines = ["\n--- Server Capabilities ---"]
-        lines.append(f"\nTools ({len(tools)}):")
-        for tool in tools:
-            lines.append(
-                f"  • {tool.get('name', 'unknown')}: "
-                f"{tool.get('description', '')}"
-            )
-        lines.append(f"\nResources ({len(resources)}):")
-        for resource in resources:
-            lines.append(
-                f"  • {resource.get('name', resource.get('uri', 'unknown'))} "
-                f"({resource.get('uri', '')})"
-            )
-        lines.append(f"\nPrompts ({len(prompts)}):")
-        for prompt in prompts:
-            lines.append(
-                f"  • {prompt.get('name', 'unknown')}: "
-                f"{prompt.get('description', '')}"
-            )
-        lines.append("=" * 50)
-
-        self._render_conn_info("\n".join(lines) + "\n")
-        for line in lines:
-            self.log(line)
-
-    def _show_tool_schemas(self):
-        if not self.connected:
-            raise RuntimeError("Schema: not connected")
-
-        tools = self.mcp_list_tools()
-        if not tools:
-            raise RuntimeError("Schema: server returned no tools")
-
-        self.log(f"Fetching schemas for {len(tools)} tools...")
-
-        lines = ["\n--- Tool Schemas ---", "=" * 50]
-        for tool in tools:
-            name = tool.get("name", "unknown")
-            desc = tool.get("description", "")
-            schema = tool.get("inputSchema", {}) or {}
-
-            lines.append(f"\n● {name}")
-            if desc:
-                lines.append(f"  {desc}")
-            pretty = json.dumps(schema, indent=2, ensure_ascii=False)
-            for line in pretty.splitlines():
-                lines.append(f"    {line}")
-        lines.append("=" * 50)
-
-        self._render_conn_info("\n".join(lines) + "\n")
-        for line in lines:
-            self.log(line)
-
-    def _unwrap_tool_text(self, envelope, label):
-        if envelope is None:
-            raise RuntimeError(f"{label}: empty response")
-        if envelope.get("isError"):
-            content = envelope.get("content") or []
-            text = ""
-            if content and isinstance(content[0], dict):
-                text = content[0].get("text", "")
-            raise RuntimeError(f"{label}: MCP tool error: {text}")
-        content = envelope.get("content") or []
-        if not content or not isinstance(content[0], dict):
-            raise RuntimeError(f"{label}: unexpected MCP envelope")
-        text = content[0].get("text", "")
-        if not text:
-            raise RuntimeError(f"{label}: empty tool payload")
-        return json.loads(text)
-
-    def fetch_symbols(self):
-        mw_only = self.market_watch_only_var.get()
-        name = self.resolve_tool("symbols")
-        args = {} if mw_only else {"include_hidden": True}
-        envelope = self.mcp_call_tool(name, args)
-        payload = self._unwrap_tool_text(envelope, name)
-        records = payload.get("symbols", []) or []
-        symbols = {
-            record.get("symbol") for record in records
-            if isinstance(record, dict) and record.get("symbol")
-        }
-        blacklist = self._parse_blacklist()
-        if blacklist:
-            symbols -= blacklist
-        return sorted(symbols)
-
-    def _show_marketwatch_symbols(self):
-        if not self.connected:
-            raise RuntimeError("Symbols: not connected")
-
-        mw_only = self.market_watch_only_var.get()
-        bl = self.blacklist_enabled_var.get()
-        label = "Market Watch" if mw_only else "All Symbols"
-        if bl:
-            label += " (blacklist)"
-
-        self.log(f"Fetching {label}...")
-        symbols = self.fetch_symbols()
-
-        lines = [f"\n--- {label} ({len(symbols)}) ---"]
-        if symbols:
-            lines.append(", ".join(symbols))
-        lines.append("=" * 50)
-
-        self._render_conn_info("\n".join(lines) + "\n")
-        for line in lines:
-            self.log(line)
-
-    def stop(self):
-        self._closing = True
-        for attr in ("_auto_connect_job", "_keep_alive_job"):
-            job = getattr(self, attr, None)
-            if job:
-                self.after_cancel(job)
-                setattr(self, attr, None)
-        self.mcp_disconnect()
-
-    def destroy(self):
-        self.stop()
-        self.save_state()
-        super().destroy()
-
-    def mcp_configure(self, server_ip, port, endpoint, token):
+    def configure_connection(self, server_ip, port, endpoint, token):
         self.server_ip = server_ip
         self.port = port
-        self.endpoint = (
-            endpoint if endpoint.startswith("/") else f"/{endpoint}"
-        )
+        self.endpoint = endpoint if endpoint.startswith("/") else f"/{endpoint}"
         self.token = token
+
+    def parse_blacklist(self):
+        if not self.blacklist_enabled:
+            return set()
+        raw = self.blacklist_raw or ""
+        return {s.strip() for s in raw.split(",") if s.strip()}
+
+    def filter_symbols(self, symbols):
+        blacklist = self.parse_blacklist()
+        filtered = [s for s in symbols if s not in blacklist]
+        return sorted(set(filtered))
+
+    # ------------------------------------------------------------------
+    # MCP transport
+    # ------------------------------------------------------------------
 
     def _mcp_headers(self) -> dict:
         headers = {
@@ -952,20 +370,16 @@ class Mt5McpClient(ctk.CTkFrame):
             headers["Mcp-Session-Id"] = self.session_id
         return headers
 
-    def _mcp_raw_post(self, payload: dict) -> requests.Response:
+    def _mcp_raw_post(self, payload: dict, timeout: float = None) -> requests.Response:
         url = f"{self.scheme}://{self.server_ip}:{self.port}{self.endpoint}"
         return requests.post(
-            url, json=payload,
-            headers=self._mcp_headers(),
-            timeout=self.HTTP_TIMEOUT,
-        )
+            url, json=payload, headers=self._mcp_headers(),
+            timeout=timeout if timeout is not None else self.HTTP_TIMEOUT)
 
     def _mcp_parse_response(self, response, request_id=None) -> dict:
-        content_type = response.headers.get("Content-Type", "")
-
-        if "text/event-stream" not in content_type:
+        ct = response.headers.get("Content-Type", "")
+        if "text/event-stream" not in ct:
             return response.json()
-
         result = None
         for line in response.text.splitlines():
             line = line.strip()
@@ -983,13 +397,14 @@ class Mt5McpClient(ctk.CTkFrame):
         return result
 
     def mcp_connect(self) -> bool:
+        with self._lock:
+            if self._closing:
+                return False
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(2.0)
             refused = probe.connect_ex((self.server_ip, int(self.port)))
         if refused:
-            self.after(0, self.log,
-                       f"[MCP] {self.server_ip}:{self.port} unreachable "
-                       f"(errno {refused}), retrying...")
+            self._log(f"[MCP] {self.server_ip}:{self.port} unreachable (errno {refused}), retrying...")
             return False
 
         init_payload = {
@@ -997,22 +412,19 @@ class Mt5McpClient(ctk.CTkFrame):
             "params": {
                 "protocolVersion": self.PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": self.CLIENT_NAME,
-                               "version": self.CLIENT_VERSION},
+                "clientInfo": {"name": self.CLIENT_NAME, "version": self.CLIENT_VERSION},
             },
         }
         r = self._mcp_raw_post(init_payload, timeout=self.HTTP_TIMEOUT)
-
         if r.status_code != 200:
-            self.after(0, self.log,
-                       f"[MCP] initialize failed: HTTP {r.status_code}")
+            self._log(f"[MCP] initialize failed: HTTP {r.status_code}")
             return False
         sid = r.headers.get("Mcp-Session-Id")
         if sid:
             self.session_id = sid
         body = self._mcp_parse_response(r, request_id=1)
         if not body or "result" not in body:
-            self.after(0, self.log, "[MCP] initialize returned no result")
+            self._log("[MCP] initialize returned no result")
             return False
         result = body["result"]
         self.protocol_version = result.get("protocolVersion")
@@ -1020,52 +432,49 @@ class Mt5McpClient(ctk.CTkFrame):
         self._mcp_raw_post(
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             timeout=self.HTTP_TIMEOUT)
-
-        self.connected = True
-        self.after(0, self.log,
-                   f"[MCP] Connected to {self.scheme}://"
-                   f"{self.server_ip}:{self.port}{self.endpoint}")
+        with self._lock:
+            self.connected = True
+        self._log(f"[MCP] Connected to {self.scheme}://{self.server_ip}:{self.port}{self.endpoint}")
         if callable(self.on_connect_success):
-            self.after(0, self.on_connect_success)
+            self.on_connect_success()
         return True
 
     def mcp_disconnect(self):
-        self.connected = False
-        self.session_id = None
+        with self._lock:
+            self.connected = False
+            self.session_id = None
 
     def mcp_rpc(self, method: str, params: dict = None) -> dict:
-        self._rpc_inflight += 1
+        req_id = int(datetime.now().timestamp() * 1_000_000)
+        payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
         try:
-            req_id = int(datetime.now().timestamp() * 1000)
-            payload = {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": method,
-                "params": params or {},
-            }
-            response = self._mcp_raw_post(payload)
-            if response.status_code != 200:
-                raise RuntimeError(
-                    f"[MCP] {method} -> HTTP {response.status_code}"
-                )
-
-            body = self._mcp_parse_response(response, request_id=req_id)
-            if not body:
-                raise RuntimeError(f"[MCP] {method} -> empty body")
-            if "error" in body:
-                raise RuntimeError(f"[MCP] {method} error: {body['error']}")
-            return body.get("result")
-        finally:
-            self._rpc_inflight -= 1
+            r = self._mcp_raw_post(payload)
+        except Exception as e:
+            with self._lock:
+                self.connected = False
+                self.session_id = None
+            self._log(f"[MCP] {method} -> {e}")
+            raise RuntimeError(f"{method}: transport error: {e}") from e
+        if r.status_code != 200:
+            with self._lock:
+                self.connected = False
+                self.session_id = None
+            self._log(f"[MCP] {method} -> HTTP {r.status_code}")
+            raise RuntimeError(f"{method}: HTTP {r.status_code}")
+        body = self._mcp_parse_response(r, request_id=req_id)
+        if not body:
+            raise RuntimeError(f"{method}: empty/unmatched response body")
+        if "error" in body:
+            self._log(f"[MCP] {method} error: {body['error']}")
+            raise RuntimeError(f"{method}: RPC error: {body['error']}")
+        return body.get("result")
 
     def mcp_list_tools(self) -> list:
         result = self.mcp_rpc("tools/list", {})
         return result["tools"] if result and "tools" in result else []
 
     def mcp_call_tool(self, name: str, arguments: dict = None) -> dict:
-        return self.mcp_rpc(
-            "tools/call", {"name": name, "arguments": arguments or {}},
-        )
+        return self.mcp_rpc("tools/call", {"name": name, "arguments": arguments or {}})
 
     def mcp_list_resources(self) -> list:
         result = self.mcp_rpc("resources/list", {})
@@ -1075,127 +484,244 @@ class Mt5McpClient(ctk.CTkFrame):
         result = self.mcp_rpc("prompts/list", {})
         return result["prompts"] if result and "prompts" in result else []
 
-    def filter_symbols(self, symbols):
-        if not symbols:
+    # ==================================================================
+    # Public MCP tool API
+    # ==================================================================
+
+    def _unwrap_tool_text(self, envelope, label):
+        if envelope.get("isError"):
+            content = envelope.get("content") or []
+            text = content[0].get("text", "") if content else "(no detail)"
+            raise RuntimeError(f"{label}: MCP tool error: {text}")
+        content = envelope.get("content") or []
+        if not content:
+            raise RuntimeError(f"{label}: MCP tool returned empty content")
+        text = content[0].get("text", "")
+        if not text:
+            raise RuntimeError(f"{label}: empty tool payload")
+        return json.loads(text)
+
+    def _fetch_tool(self, name, arguments):
+        return self._unwrap_tool_text(self.mcp_call_tool(name, arguments), name)
+
+    def get_chart_history(self, symbol, timeframe, datetime_from, datetime_to, limit=None):
+        if limit is None:
+            limit = self.MCP_TOOL_LIMIT
+        payload = self._fetch_tool("get_chart_history", {
+            "symbol": symbol, "period": timeframe,
+            "datetime_from": datetime_from, "datetime_to": datetime_to,
+            "limit": limit,
+        })
+        if not payload.get("ok", False):
             return []
-        blacklist = self._parse_blacklist()
-        return sorted({s for s in symbols if s and s not in blacklist})
+        return payload.get("history", []) or []
 
-    def get_marketwatch_symbols(self):
-        mw_only = self.market_watch_only_var.get()
-        args = {} if mw_only else {"include_hidden": True}
+    def get_rates(self, symbol, timeframe, count):
+        seconds = self.BAR_SECONDS.get(timeframe)
+        if seconds is None:
+            raise ValueError(f"Unknown timeframe: {timeframe}")
+        want = int(count)
+        span = int(seconds * want * self.RANGE_BUFFER)
+        dt_to = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+        dt_from = dt_to - timedelta(seconds=span)
+        history = self.get_chart_history(symbol, timeframe, dt_from.isoformat(), dt_to.isoformat())
+        return history[-want:] if len(history) > want else history
 
-        name = self.resolve_tool("symbols")
-        envelope = self.mcp_call_tool(name, args)
-        payload = self._unwrap_tool_text(envelope, name)
+    def get_market_watch_symbols(self):
+        args = {} if self.market_watch_only else {"include_hidden": True}
+        payload = self._fetch_tool("get_marketwatch_symbols", args)
         records = payload.get("symbols", []) or []
-        return [
-            record.get("symbol") for record in records
-            if isinstance(record, dict) and record.get("symbol")
-        ]
+        out = {str(r.get("symbol")) for r in records if isinstance(r, dict) and r.get("symbol")}
+        blacklist = self.parse_blacklist()
+        if blacklist:
+            out -= blacklist
+        return sorted(out)
 
-    def call_semantic(self, key, arguments=None):
-        name = self.resolve_tool(key)
-        result = self.mcp_call_tool(name, arguments or {})
-        if result and result.get("isError"):
-            self.log(f"[semantic] {name} returned isError")
-        return result
+    def get_all_symbols(self):
+        payload = self._fetch_tool("get_marketwatch_symbols", {"include_hidden": True, "limit": 100000})
+        records = payload.get("symbols", []) or []
+        out = {str(r.get("symbol")) for r in records if isinstance(r, dict) and r.get("symbol")}
+        return sorted(out)
 
-    def count_available_bars(self, symbol, timeframe, probe=500):
-        bars = self.get_rates(symbol, timeframe, probe)
-        return len(bars) if bars else 0
+    def get_symbol_info(self, symbol):
+        payload = self._fetch_tool("get_marketwatch_symbols", {"symbol": symbol})
+        records = payload.get("symbols", []) or []
+        return records[0] if records else {}
 
-    def get_symbol_volume_info(self, symbol):
-        for name in ("get_symbol_info", "get_symbol_properties", "symbol_info"):
-            registry = getattr(self, "_tool_registry", None)
-            if not registry or name not in registry:
-                continue
-            envelope = self.mcp_call_tool(name, {"symbol": symbol})
-            if not envelope or envelope.get("isError"):
-                continue
-            payload = self._unwrap_tool_text(envelope, name)
-            if not isinstance(payload, dict):
-                continue
-            info = payload
-            for key in ("symbol", "data", "result", "info"):
-                value = payload.get(key)
-                if isinstance(value, dict):
-                    info = value
-                    break
-            return (
-                float(info.get(
-                    "volume_min",
-                    info.get("min_volume", info.get("volumeMin", 0.01)),
-                )),
-                float(info.get(
-                    "volume_max",
-                    info.get("max_volume", info.get("volumeMax", 100.0)),
-                )),
-                float(info.get(
-                    "volume_step",
-                    info.get("step_volume", info.get("volumeStep", 0.01)),
-                )),
-            )
-        return (0.01, 100.0, 0.01)
+    def get_current_price(self, symbol):
+        rec = self.get_symbol_info(symbol)
+        if not rec:
+            return {}
+        return {
+            "symbol": rec.get("symbol", symbol),
+            "bid": rec.get("bid"),
+            "ask": rec.get("ask"),
+            "last": rec.get("price_close"),
+            "time": rec.get("update_time"),
+        }
 
-    def refresh_tool_registry(self) -> dict:
-        if self._tool_map and self._tool_registry:
-            return self._tool_registry
+    def add_marketwatch_symbol(self, symbol, show=True):
+        return self._fetch_tool("add_marketwatch_symbol", {"symbol": symbol, "show": show})
 
-        tools = self.mcp_list_tools() or []
-        registry = {}
-        for tool in tools:
-            if isinstance(tool, dict) and tool.get("name"):
-                registry[tool["name"]] = tool
+    def remove_marketwatch_symbol(self, symbol):
+        return self._fetch_tool("remove_marketwatch_symbol", {"symbol": symbol})
 
-        resolved = {}
-        missing = {}
-        for key, candidates in TOOL_CANDIDATES.items():
-            hit = next((c for c in candidates if c in registry), None)
-            if hit:
-                resolved[key] = hit
-            else:
-                missing[key] = candidates
+    def get_account_info(self):
+        return self._fetch_tool("get_trading_account_info", {})
 
-        self._tool_registry = registry
-        self._tool_map = resolved
+    def get_account_balance(self):
+        return float(self.get_account_info()["balance"])
 
-        if missing:
-            self.log(
-                f"[tools] unresolved semantic keys: "
-                f"{', '.join(sorted(missing))}",
-            )
-        return registry
+    def get_account_equity(self):
+        return float(self.get_account_info()["equity"])
 
-    def resolve_tool(self, key: str):
-        if not self._tool_map:
-            self.refresh_tool_registry()
-        name = self._tool_map.get(key)
-        if not name:
-            raise RuntimeError(f"[tools] no server tool resolved for '{key}'")
-        return name
+    def get_account_margin(self):
+        return float(self.get_account_info()["margin"])
+
+    def get_account_free_margin(self):
+        return float(self.get_account_info()["free_margin"])
+
+    def get_open_positions_and_orders(self, symbol=""):
+        args = {"include_orders": True}
+        if symbol:
+            args["symbol"] = symbol
+        return self._fetch_tool("get_trading_open_positions", args)
+
+    def get_positions(self, symbol=""):
+        return self.get_open_positions_and_orders(symbol).get("positions", []) or []
+
+    def get_orders(self, symbol=""):
+        return self.get_open_positions_and_orders(symbol).get("orders", []) or []
+
+    def get_trading_history_positions(self, datetime_from, datetime_to, symbol=None, limit=100000):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to, "limit": limit}
+        if symbol:
+            args["symbol"] = symbol
+        return self._fetch_tool("get_trading_history_positions", args)
+
+    def get_trading_history_orders(self, datetime_from, datetime_to, symbol=None,
+                                   include_orders=True, include_orders_canceled=False,
+                                   include_deals=True, limit=100000):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to,
+                "include_orders": include_orders,
+                "include_orders_canceled": include_orders_canceled,
+                "include_deals": include_deals, "limit": limit}
+        if symbol:
+            args["symbol"] = symbol
+        return self._fetch_tool("get_trading_history_orders", args)
+
+    def trade_send_market_order(self, symbol, side, volume, sl=None, tp=None, comment=""):
+        if side.upper() not in ("BUY", "SELL"):
+            raise ValueError(f"Invalid market side: {side}")
+        args = {"symbol": symbol, "type": side.lower(), "volume": float(volume)}
+        if sl is not None:
+            args["sl"] = float(sl)
+        if tp is not None:
+            args["tp"] = float(tp)
+        if comment:
+            args["comment"] = str(comment)[:31]
+        return self._fetch_tool("trade_send_market_order", args)
+
+    def trade_send_pending_order(self, symbol, order_type, volume, price, sl=None, tp=None,
+                                 stoplimit=None, filling_type=None, expiration_type="gtc",
+                                 expiration_time=None, comment=""):
+        valid = {"buy_limit", "sell_limit", "buy_stop", "sell_stop", "buy_stop_limit", "sell_stop_limit"}
+        if order_type not in valid:
+            raise ValueError(f"Invalid pending type: {order_type}")
+        args = {"symbol": symbol, "type": order_type, "volume": float(volume), "price": float(price)}
+        if stoplimit is not None:
+            args["stoplimit"] = float(stoplimit)
+        if sl is not None:
+            args["sl"] = float(sl)
+        if tp is not None:
+            args["tp"] = float(tp)
+        if filling_type:
+            args["filling_type"] = filling_type
+        if expiration_type:
+            args["expiration_type"] = expiration_type
+        if expiration_time:
+            args["expiration_time"] = expiration_time
+        if comment:
+            args["comment"] = str(comment)[:31]
+        return self._fetch_tool("trade_send_pending_order", args)
+
+    def trade_modify_sl_tp(self, symbol, sl=None, tp=None, position_ticket=None, order_ticket=None):
+        if (position_ticket is None) == (order_ticket is None):
+            raise ValueError("trade_modify_sl_tp: provide exactly one of position_ticket or order_ticket")
+        args = {"symbol": symbol}
+        if position_ticket is not None:
+            args["position_ticket"] = float(position_ticket)
+        if order_ticket is not None:
+            args["order_ticket"] = float(order_ticket)
+        if sl is not None:
+            args["sl"] = float(sl)
+        if tp is not None:
+            args["tp"] = float(tp)
+        return self._fetch_tool("trade_modify_sl_tp", args)
+
+    def trade_delete_order(self, symbol, order_ticket):
+        return self._fetch_tool("trade_delete_order", {"symbol": symbol, "order_ticket": float(order_ticket)})
+
+    def trade_close_single_position(self, symbol, position_ticket):
+        return self._fetch_tool("trade_close_single_position",
+                                {"symbol": symbol, "position_ticket": float(position_ticket)})
+
+    def trade_close_by_position(self, symbol, position_ticket, position_ticket_by):
+        return self._fetch_tool("trade_close_by_position", {
+            "symbol": symbol,
+            "position_ticket": float(position_ticket),
+            "position_ticket_by": float(position_ticket_by),
+        })
+
+    def get_time_information(self):
+        return self._fetch_tool("get_time_information", {})
+
+    def economic_calendar_list_values(self, datetime_from, datetime_to, event_id=None, limit=1000):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to, "limit": limit}
+        if event_id:
+            args["event_id"] = str(event_id)
+        return self._fetch_tool("economic_calendar_list_values", args)
+
+    def economic_calendar_list_values_last(self, change_id, event_id=None):
+        args = {"change_id": str(change_id)}
+        if event_id:
+            args["event_id"] = str(event_id)
+        return self._fetch_tool("economic_calendar_list_values_last", args)
+
+    def get_terminal_journal(self, datetime_from, datetime_to, filter_text=None, limit=None):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to}
+        if filter_text:
+            args["filter"] = filter_text
+        if limit is not None:
+            args["limit"] = int(limit)
+        return self._fetch_tool("get_terminal_journal", args)
+
+    def get_expert_journal(self, datetime_from, datetime_to, mql5_program_name=None,
+                           filter_text=None, limit=None):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to}
+        if mql5_program_name:
+            args["mql5_program_name"] = mql5_program_name
+        if filter_text:
+            args["filter"] = filter_text
+        if limit is not None:
+            args["limit"] = int(limit)
+        return self._fetch_tool("get_expert_journal", args)
+
+    def get_tester_journal(self, datetime_from, datetime_to, filter_text=None, limit=None):
+        args = {"datetime_from": datetime_from, "datetime_to": datetime_to}
+        if filter_text:
+            args["filter"] = filter_text
+        if limit is not None:
+            args["limit"] = int(limit)
+        return self._fetch_tool("get_tester_journal", args)
+
+    def stop(self):
+        self._closing = True
+        self.mcp_disconnect()
 
 
-class Mt5FetchData(ctk.CTkFrame):
-    """Historical bar fetcher for one or all Market Watch symbols."""
-
-    TITLE_FONT = ("Arial", 14, "bold")
-    TITLE_COLOR = "yellow"
-    UI_FONT = ("Arial", 12)
-    MONO_FONT = ("Courier", 12)
-    MONO_BOLD = ("Courier", 12, "bold")
-    BUTTON_FONT = ("Arial", 12, "bold")
-
-    COLOR_BORDER = "white"
-    BORDER_WIDTH = 2
-    BG_COLOR = "transparent"
-
-    COLOR_ALL_BTN = "#4285F4"
-    COLOR_ALL_BTN_TEXT = "yellow"
-    COLOR_SINGLE_BTN = "#E67E22"
-    COLOR_SINGLE_BTN_TEXT = "white"
-    COLOR_AVAIL_TEXT = "#00FFFF"
-    COLOR_FETCHED_TEXT = "#00FF00"
+class Mt5FetchData:
+    """Pure-python historical bar fetcher. No GUI widgets."""
 
     DEFAULT_DATA_FOLDER = os.path.join(str(Path.home()), "mt5_data")
     DEFAULT_FROM_OFFSET_DAYS = 30
@@ -1209,59 +735,25 @@ class Mt5FetchData(ctk.CTkFrame):
         "H6": 360, "H8": 480, "H12": 720,
         "D1": 1440, "W1": 10080, "MN1": 43200,
     }
-
     TF_MAX_BARS = {
-        "M1": 500_000,
-        "M5": 200_000,
-        "M15": 100_000,
-        "H1": 50_000,
-        "H4": 30_000,
-        "D1": 5_000,
-        "W1": 1_000,
-        "MN1": 240,
+        "M1": 500_000, "M5": 200_000, "M15": 100_000, "H1": 50_000,
+        "H4": 30_000, "D1": 5_000, "W1": 1_000, "MN1": 240,
     }
-
     RANGE_RETRY_STEPS = 4
-    AVAILABILITY_PROBE_BARS = 500
-
     TABLE_COL_WIDTH = 8
-
-    TOOL_CANDIDATES = {
-        "symbols": [
-            "get_marketwatch_symbols",
-            "market_watch_get_symbols",
-            "get_symbols",
-        ],
-        "rates": [
-            "get_chart_history",
-            "market_data_get_candles",
-            "get_candles",
-            "get_bars",
-            "get_rates",
-        ],
-    }
-
     CSV_COLUMNS = ("time", "open", "high", "low", "close", "tick_volume")
 
-    def __init__(self, master, mcp_client, config_path=None,
-                 log_callback=None, **kwargs):
-        super().__init__(
-            master,
-            border_width=self.BORDER_WIDTH,
-            border_color=self.COLOR_BORDER,
-            fg_color=self.BG_COLOR,
-            **kwargs,
-        )
+    TOOL_CANDIDATES = {
+        "symbols": ["get_marketwatch_symbols", "market_watch_get_symbols", "get_symbols"],
+        "rates": ["get_chart_history", "market_data_get_candles", "get_candles", "get_bars", "get_rates"],
+    }
 
+    def __init__(self, mcp_client, config_path=None):
         self.mcp_client = mcp_client
-        self.log_callback = log_callback
-
         if config_path is None:
             script_name = os.path.splitext(os.path.basename(__file__))[0]
             config_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                f"{script_name}.ini",
-            )
+                os.path.dirname(os.path.abspath(__file__)), f"{script_name}.ini")
         self.ini_path = config_path
         self.ini = configparser.ConfigParser(interpolation=None)
         if os.path.exists(self.ini_path):
@@ -1269,291 +761,51 @@ class Mt5FetchData(ctk.CTkFrame):
 
         self._tool_map = {}
         self._tool_registry = {}
-
         self.data_folder_path = self.DEFAULT_DATA_FOLDER
+        self.date_from = None
+        self.date_to = None
+        self.selected_timeframes = list(self.TIMEFRAME_ORDER)
 
-        self._build_ui()
         self._load_fetch_state()
-
-    def log(self, message):
-        if self.log_callback:
-            self.log_callback(message)
-
-    def is_connected(self):
-        return bool(
-            self.mcp_client
-            and getattr(self.mcp_client, "connected", False)
-        )
-
-    def set_client(self, mcp_client):
-        self.mcp_client = mcp_client
-        self._tool_map.clear()
-        self._tool_registry.clear()
-
-    def get_selected_timeframes(self):
-        return [
-            tf for tf in self.TIMEFRAME_ORDER
-            if self.timeframe_vars[tf].get()
-        ]
-
-    def _build_ui(self):
-        ctk.CTkLabel(
-            self, text="Fetch MT5 Data",
-            font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w",
-        ).pack(fill="x", padx=6, pady=(6, 2))
-
-        self._build_folder_row()
-        self._build_date_range_row()
-        self._build_action_row()
-        self._build_timeframe_row()
-
-    def _build_folder_row(self):
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=6, pady=2)
-
-        ctk.CTkButton(
-            row, text="MT5 Data Folder", font=self.UI_FONT,
-            command=self._select_data_folder,
-        ).pack(side="left", padx=2)
-
-        self.data_folder_label = ctk.CTkLabel(
-            row, text="", font=self.UI_FONT, anchor="w",
-        )
-        self.data_folder_label.pack(side="left", padx=2, fill="x", expand=True)
-
-    def _build_date_range_row(self):
-        today = datetime.now(timezone.utc).date()
-        from_date = today - timedelta(days=self.DEFAULT_FROM_OFFSET_DAYS)
-
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=6, pady=2)
-
-        ctk.CTkLabel(row, text="From", font=self.UI_FONT, anchor="w").pack(
-            side="left", padx=(2, 4),
-        )
-
-        self.from_year = ctk.CTkEntry(
-            row, width=54, font=self.UI_FONT, border_width=2,
-        )
-        self.from_year.pack(side="left", padx=1)
-        self.from_year.insert(0, f"{from_date.year:04d}")
-
-        ctk.CTkLabel(row, text="-", font=self.UI_FONT, anchor="center").pack(
-            side="left", padx=1,
-        )
-
-        self.from_month = ctk.CTkEntry(
-            row, width=40, font=self.UI_FONT, border_width=2,
-        )
-        self.from_month.pack(side="left", padx=1)
-        self.from_month.insert(0, f"{from_date.month:02d}")
-
-        ctk.CTkLabel(row, text="-", font=self.UI_FONT, anchor="center").pack(
-            side="left", padx=1,
-        )
-
-        self.from_day = ctk.CTkEntry(
-            row, width=40, font=self.UI_FONT, border_width=2,
-        )
-        self.from_day.pack(side="left", padx=1)
-        self.from_day.insert(0, f"{from_date.day:02d}")
-
-        ctk.CTkLabel(row, text="   ", font=self.UI_FONT).pack(side="left")
-
-        ctk.CTkLabel(row, text="To", font=self.UI_FONT, anchor="w").pack(
-            side="left", padx=(4, 4),
-        )
-
-        self.to_year = ctk.CTkEntry(
-            row, width=54, font=self.UI_FONT, border_width=2,
-        )
-        self.to_year.pack(side="left", padx=1)
-        self.to_year.insert(0, f"{today.year:04d}")
-
-        ctk.CTkLabel(row, text="-", font=self.UI_FONT, anchor="center").pack(
-            side="left", padx=1,
-        )
-
-        self.to_month = ctk.CTkEntry(
-            row, width=40, font=self.UI_FONT, border_width=2,
-        )
-        self.to_month.pack(side="left", padx=1)
-        self.to_month.insert(0, f"{today.month:02d}")
-
-        ctk.CTkLabel(row, text="-", font=self.UI_FONT, anchor="center").pack(
-            side="left", padx=1,
-        )
-
-        self.to_day = ctk.CTkEntry(
-            row, width=40, font=self.UI_FONT, border_width=2,
-        )
-        self.to_day.pack(side="left", padx=1)
-        self.to_day.insert(0, f"{today.day:02d}")
-
-        self.available_bars_btn = ctk.CTkButton(
-            row, text="Available Bars", width=110,
-            command=self._show_available_bars,
-            fg_color=self.COLOR_SINGLE_BTN,
-            text_color=self.COLOR_SINGLE_BTN_TEXT,
-            font=self.BUTTON_FONT, state="disabled",
-        )
-        self.available_bars_btn.pack(side="left", padx=(8, 2))
-
-    def _build_action_row(self):
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=6, pady=2)
-
-        self.fetch_all_btn = ctk.CTkButton(
-            row, text="All", width=50,
-            command=self._fetch_all_symbols,
-            fg_color=self.COLOR_ALL_BTN,
-            text_color=self.COLOR_ALL_BTN_TEXT,
-            font=self.BUTTON_FONT, state="disabled",
-        )
-        self.fetch_all_btn.pack(side="left", padx=2)
-
-        self.fetch_single_btn = ctk.CTkButton(
-            row, text="Single", width=70,
-            command=self._fetch_single_symbol,
-            fg_color=self.COLOR_SINGLE_BTN,
-            text_color=self.COLOR_SINGLE_BTN_TEXT,
-            font=self.BUTTON_FONT, state="disabled",
-        )
-        self.fetch_single_btn.pack(side="left", padx=2)
-
-        ctk.CTkLabel(row, text="Symbol:", font=self.UI_FONT).pack(side="left", padx=2)
-
-        self.symbol_combo = ctk.CTkComboBox(
-            row, width=100, state="readonly", border_width=2,
-            font=self.UI_FONT, dropdown_font=self.UI_FONT,
-            command=self._on_symbol_selected,
-        )
-        self.symbol_combo.pack(side="left", fill="x", expand=True, padx=2)
-        self.symbol_combo.set("Select Symbol")
-
-        self.refresh_symbols_btn = ctk.CTkButton(
-            row, text="↻", width=32,
-            command=self._refresh_symbols,
-            font=self.UI_FONT, state="disabled",
-        )
-        self.refresh_symbols_btn.pack(side="left", padx=2)
-
-    def _build_timeframe_row(self):
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=6, pady=2)
-
-        ctk.CTkLabel(row, text="TF:", width=30, font=self.UI_FONT).pack(
-            side="left", padx=2,
-        )
-
-        self.timeframe_vars = {}
-        for tf in self.TIMEFRAME_ORDER:
-            var = ctk.BooleanVar(value=True)
-            self.timeframe_vars[tf] = var
-            ctk.CTkCheckBox(
-                row, text=tf, width=60, variable=var,
-                font=self.UI_FONT, border_width=2,
-            ).pack(side="left", padx=2, fill="x", expand=True)
-
-    def _build_table(self):
-        self.table_frame = ctk.CTkFrame(self, height=60, border_width=2)
-        self.table_frame.pack(fill="x", padx=6, pady=(2, 6))
-
-        self.table_header_label = ctk.CTkLabel(
-            self.table_frame, text="", font=self.MONO_BOLD, anchor="w",
-        )
-        self.table_header_label.pack(fill="x", padx=4, pady=2)
-
-        self.table_available_label = ctk.CTkLabel(
-            self.table_frame, text="", font=self.MONO_FONT,
-            text_color=self.COLOR_AVAIL_TEXT, anchor="w",
-        )
-        self.table_available_label.pack(fill="x", padx=4, pady=2)
-
-        self.table_fetched_label = ctk.CTkLabel(
-            self.table_frame, text="", font=self.MONO_BOLD,
-            text_color=self.COLOR_FETCHED_TEXT, anchor="w",
-        )
-        self.table_fetched_label.pack(fill="x", padx=4, pady=2)
 
     def _load_fetch_state(self):
         today = datetime.now(timezone.utc).date()
         from_date = today - timedelta(days=self.DEFAULT_FROM_OFFSET_DAYS)
-
         saved_from = f"{from_date.year:04d}-{from_date.month:02d}-{from_date.day:02d}"
         saved_to = f"{today.year:04d}-{today.month:02d}-{today.day:02d}"
 
         if self.ini.has_section("Fetch"):
-            self.data_folder_path = self.ini.get(
-                "Fetch", "data_folder", fallback=self.DEFAULT_DATA_FOLDER,
-            )
-            saved_from = self.ini.get(
-                "Fetch", "date_from", fallback=saved_from,
-            )
-            saved_to = self.ini.get(
-                "Fetch", "date_to", fallback=saved_to,
-            )
-
-            saved_tfs = [
-                tf.strip() for tf in self.ini.get(
-                    "Fetch", "fetch_timeframes",
-                    fallback=",".join(self.TIMEFRAME_ORDER),
-                ).split(",")
-                if tf.strip()
-            ]
-            for tf in self.TIMEFRAME_ORDER:
-                self.timeframe_vars[tf].set(tf in saved_tfs)
-
-        self.data_folder_label.configure(text=self.data_folder_path)
+            self.data_folder_path = self.ini.get("Fetch", "data_folder", fallback=self.DEFAULT_DATA_FOLDER)
+            saved_from = self.ini.get("Fetch", "date_from", fallback=saved_from)
+            saved_to = self.ini.get("Fetch", "date_to", fallback=saved_to)
+            saved_tfs = [tf.strip() for tf in self.ini.get(
+                "Fetch", "fetch_timeframes", fallback=",".join(self.TIMEFRAME_ORDER)).split(",") if tf.strip()]
+            self.selected_timeframes = [tf for tf in self.TIMEFRAME_ORDER if tf in saved_tfs] or list(self.TIMEFRAME_ORDER)
 
         fy, fm, fd = saved_from.split("-")
         ty, tm, td = saved_to.split("-")
-
-        self.from_year.delete(0, "end")
-        self.from_year.insert(0, fy)
-        self.from_month.delete(0, "end")
-        self.from_month.insert(0, fm)
-        self.from_day.delete(0, "end")
-        self.from_day.insert(0, fd)
-
-        self.to_year.delete(0, "end")
-        self.to_year.insert(0, ty)
-        self.to_month.delete(0, "end")
-        self.to_month.insert(0, tm)
-        self.to_day.delete(0, "end")
-        self.to_day.insert(0, td)
+        self.date_from = datetime(int(fy), int(fm), int(fd), tzinfo=timezone.utc)
+        self.date_to = datetime(int(ty), int(tm), int(td), tzinfo=timezone.utc) + timedelta(days=1) - timedelta(seconds=1)
 
     def save_config(self):
-        date_from = (
-            f"{self.from_year.get().strip()}-"
-            f"{self.from_month.get().strip()}-"
-            f"{self.from_day.get().strip()}"
-        )
-        date_to = (
-            f"{self.to_year.get().strip()}-"
-            f"{self.to_month.get().strip()}-"
-            f"{self.to_day.get().strip()}"
-        )
+        date_from_str = self.date_from.strftime("%Y-%m-%d")
+        date_to_str = (self.date_to - timedelta(days=1)).strftime("%Y-%m-%d")
         Config.atomic_merge_ini(self.ini_path, "Fetch", {
-            "date_from":        date_from,
-            "date_to":          date_to,
-            "fetch_timeframes": ",".join(self.get_selected_timeframes()),
-            "data_folder":      self.data_folder_path,
+            "date_from": date_from_str,
+            "date_to": date_to_str,
+            "fetch_timeframes": ",".join(self.selected_timeframes),
+            "data_folder": self.data_folder_path,
         })
 
     def _resolve_tools(self):
         if self._tool_map:
             return
-        if not self.is_connected():
-            return
-
         tools = self.mcp_client.mcp_list_tools() or []
         registry = {}
         for tool in tools:
             if isinstance(tool, dict) and tool.get("name"):
                 registry[tool["name"]] = tool
         self._tool_registry = registry
-
         resolved = {}
         missing = []
         for key, candidates in self.TOOL_CANDIDATES.items():
@@ -1563,17 +815,14 @@ class Mt5FetchData(ctk.CTkFrame):
             else:
                 missing.append(key)
         self._tool_map = resolved
-
         if missing:
-            self.log(f"[tools] unresolved in Fetch: {', '.join(missing)}")
+            self.mcp_client._log(f"[tools] unresolved in Fetch: {', '.join(missing)}")
 
     def _call_tool(self, semantic_key, args):
         self._resolve_tools()
         name = self._tool_map.get(semantic_key)
         if not name:
-            raise RuntimeError(
-                f"[fetch] no server tool resolved for '{semantic_key}'"
-            )
+            raise RuntimeError(f"[fetch] no server tool resolved for '{semantic_key}'")
         return self.mcp_client.mcp_call_tool(name, args or {})
 
     @staticmethod
@@ -1586,11 +835,9 @@ class Mt5FetchData(ctk.CTkFrame):
             if content and isinstance(content[0], dict):
                 text = content[0].get("text", "")
             raise RuntimeError(f"{label}: MCP tool error: {text}")
-
         structured = envelope.get("structuredContent")
         if isinstance(structured, (dict, list)):
             return structured
-
         content = envelope.get("content") or []
         if not content or not isinstance(content[0], dict):
             raise RuntimeError(f"{label}: unexpected MCP envelope")
@@ -1605,111 +852,26 @@ class Mt5FetchData(ctk.CTkFrame):
             return [b for b in payload if isinstance(b, dict)]
         if not isinstance(payload, dict):
             return []
-        for key in (
-            "data", "bars", "items", "candles", "history",
-            "rates", "ohlc", "result",
-        ):
+        for key in ("data", "bars", "items", "candles", "history", "rates", "ohlc", "result"):
             value = payload.get(key)
             if isinstance(value, list):
                 return [b for b in value if isinstance(b, dict)]
         return []
 
-    def get_rates(self, symbol, timeframe, count):
-        count = min(int(count), Config.TF_MAX_BARS.get(timeframe, int(count)))
-        tf_min = Config.TF_MINUTES.get(timeframe, 5)
-
-        dt_to = datetime.now(timezone.utc)
-
-        request = {
-            "symbol": symbol,
-            "period": timeframe,
-            "datetime_to": dt_to.strftime("%Y-%m-%dT%H:%M:%S"),
-            "limit": count,
-        }
-
-        max_span_minutes = 5 * 365 * 24 * 60
-        span_minutes = tf_min * (count + 5)
-        if span_minutes <= max_span_minutes:
-            dt_from = dt_to - timedelta(minutes=span_minutes)
-            request["datetime_from"] = dt_from.strftime("%Y-%m-%dT%H:%M:%S")
-
-        name = self.resolve_tool("rates")
-        envelope = self.mcp_call_tool(name, request)
-        payload = self._unwrap_tool_text(envelope, name)
-        bars = self._extract_bars(payload)
-        return bars[:count]
-
-    def fetch_symbols(self):
-        mw_var = getattr(self.mcp_client, "market_watch_only_var", None)
-        mw_only = mw_var.get() if mw_var is not None else True
-
-        args = {} if mw_only else {"include_hidden": True}
-        envelope = self._call_tool("symbols", args)
-        payload = self._unwrap_tool_text(
-            envelope, self._tool_map.get("symbols", "symbols"),
-        )
-
-        if isinstance(payload, dict):
-            records = payload.get("symbols", []) or []
-        elif isinstance(payload, list):
-            records = payload
-        else:
-            records = []
-
-        symbols = {
-            record.get("symbol") for record in records
-            if isinstance(record, dict) and record.get("symbol")
-        }
-
-        parse_blacklist = getattr(self.mcp_client, "_parse_blacklist", None)
-        if callable(parse_blacklist):
-            symbols -= parse_blacklist()
-        return sorted(symbols)
-
-    def _filter_symbols(self, symbols):
-        if not symbols:
-            return []
-        filter_fn = getattr(self.mcp_client, "filter_symbols", None)
-        if callable(filter_fn):
-            return filter_fn(symbols)
-        return sorted(set(symbols))
-
-    def _resolve_datetime_range(self):
-        dt_from = datetime(
-            int(self.from_year.get().strip()),
-            int(self.from_month.get().strip()),
-            int(self.from_day.get().strip()),
-            tzinfo=timezone.utc,
-        )
-        dt_to = datetime(
-            int(self.to_year.get().strip()),
-            int(self.to_month.get().strip()),
-            int(self.to_day.get().strip()),
-            tzinfo=timezone.utc,
-        ) + timedelta(days=1) - timedelta(seconds=1)
-
-        if dt_from > dt_to:
-            raise RuntimeError(
-                "Fetch: 'From' date must be before or equal to 'To' date"
-            )
-        return dt_from, dt_to
-
-    def _clamp_count(self, timeframe, count):
-        cap = self.TF_MAX_BARS.get(timeframe)
-        return min(int(count), cap) if cap else int(count)
-
     def _estimate_bars(self, timeframe, dt_from, dt_to):
         tf_min = self.TF_MINUTES.get(timeframe, 5)
         total_minutes = max(1, int((dt_to - dt_from).total_seconds() // 60))
-        return self._clamp_count(timeframe, total_minutes // tf_min + 5)
+        cap = self.TF_MAX_BARS.get(timeframe)
+        count = total_minutes // tf_min + 5
+        return min(count, cap) if cap else count
 
     def _build_rates_request(self, symbol, timeframe, dt_from, dt_to):
         return {
             "symbol": symbol,
             "period": timeframe,
             "datetime_from": dt_from.strftime("%Y-%m-%dT%H:%M:%S"),
-            "datetime_to":   dt_to.strftime("%Y-%m-%dT%H:%M:%S"),
-            "limit":         self._estimate_bars(timeframe, dt_from, dt_to),
+            "datetime_to": dt_to.strftime("%Y-%m-%dT%H:%M:%S"),
+            "limit": self._estimate_bars(timeframe, dt_from, dt_to),
         }
 
     def _is_range_error(self, envelope):
@@ -1718,266 +880,44 @@ class Mt5FetchData(ctk.CTkFrame):
         return "invalid datetime range" in text.lower()
 
     def fetch_rates(self, symbol, timeframe, dt_from=None, dt_to=None):
-        if dt_from is None or dt_to is None:
-            dt_from, dt_to = self._resolve_datetime_range()
-
+        if dt_from is None:
+            dt_from = self.date_from
+        if dt_to is None:
+            dt_to = self.date_to
         dt_to_attempt = dt_to
-
         for step in range(self.RANGE_RETRY_STEPS + 1):
-            request = self._build_rates_request(
-                symbol, timeframe, dt_from, dt_to_attempt,
-            )
+            request = self._build_rates_request(symbol, timeframe, dt_from, dt_to_attempt)
             envelope = self._call_tool("rates", request)
-
             if not envelope.get("isError"):
-                payload = self._unwrap_tool_text(
-                    envelope, self._tool_map.get("rates", "rates"),
-                )
+                payload = self._unwrap_tool_text(envelope, self._tool_map.get("rates", "rates"))
                 return self._extract_bars(payload)
-
             if not self._is_range_error(envelope):
                 content = envelope.get("content") or []
                 err = content[0].get("text", "") if content else ""
-                raise RuntimeError(
-                    f"[rates] {symbol} {timeframe}: {err}"
-                )
-
+                raise RuntimeError(f"[rates] {symbol} {timeframe}: {err}")
             if step + 1 > self.RANGE_RETRY_STEPS:
-                raise RuntimeError(
-                    f"[rates] {symbol} {timeframe}: range errors after retries"
-                )
+                raise RuntimeError(f"[rates] {symbol} {timeframe}: range errors after retries")
             dt_to_attempt = dt_from + (dt_to_attempt - dt_from) * 0.5
+        raise RuntimeError(f"[rates] {symbol} {timeframe}: range errors after retries")
 
-        raise RuntimeError(
-            f"[rates] {symbol} {timeframe}: range errors after retries"
-        )
-
-    def count_available_bars(self, symbol, timeframe):
-        dt_from, dt_to = self._resolve_datetime_range()
-        return len(self.fetch_rates(symbol, timeframe, dt_from, dt_to))
-
-    def _select_data_folder(self):
-        folder = filedialog.askdirectory(
-            initialdir=self.data_folder_path,
-            parent=self.winfo_toplevel(),
-        )
-        if folder:
-            self.data_folder_path = folder
-            self.data_folder_label.configure(text=self.data_folder_path)
-            self.save_config()
-
-    def _wipe_data_folder(self):
-        if os.path.isdir(self.data_folder_path):
-            shutil.rmtree(self.data_folder_path)
-            self.log(f"🧹 Removed {self.data_folder_path}")
+    def fetch_symbols(self):
+        mw_only = self.mcp_client.market_watch_only
+        args = {} if mw_only else {"include_hidden": True}
+        envelope = self._call_tool("symbols", args)
+        payload = self._unwrap_tool_text(envelope, self._tool_map.get("symbols", "symbols"))
+        if isinstance(payload, dict):
+            records = payload.get("symbols", []) or []
+        elif isinstance(payload, list):
+            records = payload
         else:
-            self.log(f"🧹 No existing data folder at {self.data_folder_path}")
+            records = []
+        symbols = {record.get("symbol") for record in records if isinstance(record, dict) and record.get("symbol")}
+        return sorted(symbols)
 
-    def _on_symbol_selected(self, event=None):
-        return
-
-    def _show_available_bars(self):
-        if not self.is_connected():
-            raise RuntimeError("Available Bars: not connected")
-
-        symbols = self._filter_symbols(self.fetch_symbols())
-        if not symbols:
-            raise RuntimeError("Available Bars: no Market Watch symbols available")
-
-        selected_tfs = self.get_selected_timeframes()
-        if not selected_tfs:
-            raise RuntimeError("Available Bars: no timeframe selected")
-
-        dt_from, dt_to = self._resolve_datetime_range()
-        self.save_config()
-        self.log(
-            f"🔍 Scanning available bars for {len(symbols)} symbols "
-            f"{dt_from:%Y-%m-%d} → {dt_to:%Y-%m-%d}",
-        )
-        self.available_bars_btn.configure(state="disabled")
-
-        def scan_thread():
-            header = "TF:" + "".join(
-                "".join([" " * ((self.TABLE_COL_WIDTH - len(tf)) // 2), tf])
-                for tf in self.TIMEFRAME_ORDER
-            )
-            self.log(header)
-            for idx, symbol in enumerate(symbols, 1):
-                counts = {}
-                for tf in selected_tfs:
-                    data = self.fetch_rates(symbol, tf, dt_from, dt_to)
-                    counts[tf] = len(data)
-                    time.sleep(0.05)
-                row = symbol.ljust(12)
-                for tf in self.TIMEFRAME_ORDER:
-                    n = counts.get(tf, 0)
-                    text = self._fmt_bars(n) if n > 0 else "N/A"
-                    row += " " * (self.TABLE_COL_WIDTH - len(text)) + text
-                self.log(f"{idx}/{len(symbols)} {row}")
-                time.sleep(0.1)
-            self.log(f"✅ Available bars scan complete: {len(symbols)} symbols")
-            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
-
-        threading.Thread(target=scan_thread, daemon=True).start()
-
-    def _refresh_symbols(self):
-        if not self.is_connected():
-            raise RuntimeError("Fetch: refresh symbols not connected")
-
-        def get_thread():
-            self.log("📋 Fetching symbols...")
-            symbols = self.fetch_symbols()
-            symbols = self._filter_symbols(symbols)
-            self.after(0, self._update_symbols_dropdown, symbols)
-            self.log(f"✅ Got {len(symbols)} symbols")
-
-        threading.Thread(target=get_thread, daemon=True).start()
-
-    def _update_symbols_dropdown(self, symbols):
-        filtered = sorted(set(self._filter_symbols(symbols)))
-        self.symbol_combo.configure(values=filtered)
-        if filtered:
-            current = self.symbol_combo.get()
-            self.symbol_combo.set(
-                current if current in filtered else filtered[0],
-            )
-
-    def update_symbols(self, symbols):
-        filtered = sorted(set(self._filter_symbols(symbols)))
-        self.symbol_combo.configure(values=filtered)
-        if filtered:
-            self.symbol_combo.set(filtered[0])
-        self.refresh_symbols_btn.configure(state="normal")
-        self.fetch_all_btn.configure(state="normal")
-        self.fetch_single_btn.configure(state="normal")
-        self.available_bars_btn.configure(state="normal")
-
-    @staticmethod
-    def _fmt_bars(n):
-        if n >= 1_000_000:
-            return f"{n / 1_000_000:.1f}M"
-        if n >= 1_000:
-            return f"{n / 1_000:.1f}K"
-        return str(n)
-
-    def _row_for(self, values, label):
-        cw = self.TABLE_COL_WIDTH
-        row = label
-        for tf in self.TIMEFRAME_ORDER:
-            n = values.get(tf, 0)
-            if n > 0:
-                text = self._fmt_bars(n)
-                row += " " * (cw - len(text)) + text
-            else:
-                na = "N/A"
-                left = (cw - len(na)) // 2
-                right = (cw - len(na)) - left
-                row += " " * left + na + " " * right
-        return row
-
-    def _update_available_display(self, available):
-        cw = self.TABLE_COL_WIDTH
-        header = "TF:" + "".join(
-            " " * ((cw - len(tf)) // 2) + tf
-            + " " * ((cw - len(tf)) - (cw - len(tf)) // 2)
-            for tf in self.TIMEFRAME_ORDER
-        )
-        self.table_header_label.configure(text=header)
-        self.table_available_label.configure(
-            text=self._row_for(available, "Avail:"),
-        )
-        self.table_fetched_label.configure(
-            text="Fetched:" + " " * (cw * len(self.TIMEFRAME_ORDER)),
-        )
-
-    def _update_fetched_display(self, fetched):
-        self.table_fetched_label.configure(
-            text=self._row_for(fetched, "Fetched:"),
-        )
-
-    def _fetch_single_symbol(self):
-        if not self.is_connected():
-            raise RuntimeError("Fetch: single not connected")
-        symbol = self.symbol_combo.get()
-        if not symbol or symbol == "Select Symbol":
-            raise RuntimeError("Fetch: no symbol selected")
-        selected_tfs = self.get_selected_timeframes()
-        if not selected_tfs:
-            raise RuntimeError("Fetch: no timeframe selected")
-
-        dt_from, dt_to = self._resolve_datetime_range()
-        target_dir = self.data_folder_path
-        self.save_config()
-        self.log(
-            f"🚀 Fetching {symbol} "
-            f"{dt_from:%Y-%m-%d} → {dt_to:%Y-%m-%d}"
-        )
-        self.fetch_all_btn.configure(state="disabled")
-        self.fetch_single_btn.configure(state="disabled")
-        self.available_bars_btn.configure(state="disabled")
-
-        def fetch_thread():
-            self._wipe_data_folder()
-
-            for tf in selected_tfs:
-                data = self.fetch_rates(symbol, tf, dt_from, dt_to)
-                if data:
-                    self._save_to_csv(symbol, tf, data, target_dir)
-                time.sleep(0.1)
-            self.after(0, lambda: self.fetch_all_btn.configure(state="normal"))
-            self.after(0, lambda: self.fetch_single_btn.configure(state="normal"))
-            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
-
-        threading.Thread(target=fetch_thread, daemon=True).start()
-
-    def _fetch_all_symbols(self):
-        if not self.is_connected():
-            raise RuntimeError("Fetch: all not connected")
-
-        symbols = self._filter_symbols(self.fetch_symbols())
-        if not symbols:
-            raise RuntimeError("Fetch: no Market Watch symbols available")
-
-        selected_tfs = self.get_selected_timeframes()
-        if not selected_tfs:
-            raise RuntimeError("Fetch: no timeframe selected")
-
-        dt_from, dt_to = self._resolve_datetime_range()
-        target_dir = self.data_folder_path
-        self.save_config()
-        self.log(
-            f"🚀 Fetching {len(symbols)} symbols "
-            f"{dt_from:%Y-%m-%d} → {dt_to:%Y-%m-%d}"
-        )
-        self.fetch_all_btn.configure(state="disabled")
-        self.fetch_single_btn.configure(state="disabled")
-        self.available_bars_btn.configure(state="disabled")
-
-        def fetch_thread():
-            self._wipe_data_folder()
-
-            for idx, symbol in enumerate(symbols, 1):
-                self.log(f"📈 {idx}/{len(symbols)}: {symbol}")
-                for tf in selected_tfs:
-                    data = self.fetch_rates(symbol, tf, dt_from, dt_to)
-                    if data:
-                        self._save_to_csv(symbol, tf, data, target_dir)
-                    time.sleep(0.1)
-                time.sleep(0.2)
-            self.after(0, lambda: self.log(
-                f"✅ Fetch complete: {len(symbols)} symbols",
-            ))
-            self.after(0, lambda: self.fetch_all_btn.configure(state="normal"))
-            self.after(0, lambda: self.fetch_single_btn.configure(state="normal"))
-            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
-
-        threading.Thread(target=fetch_thread, daemon=True).start()
-
-    def _save_to_csv(self, symbol, timeframe, data, target_dir):
+    def _save_to_csv(self, symbol, timeframe, data):
         safe_symbol = re.sub(r"[^A-Za-z0-9_+#!$-]", "_", symbol)
-        symbol_dir = os.path.join(target_dir, safe_symbol)
+        symbol_dir = os.path.join(self.data_folder_path, safe_symbol)
         os.makedirs(symbol_dir, exist_ok=True)
-
         rows = []
         for bar in data:
             row = {}
@@ -1990,39 +930,121 @@ class Mt5FetchData(ctk.CTkFrame):
                 rows.append(row)
         if not rows:
             return
-
         filepath = os.path.join(symbol_dir, f"{safe_symbol}_{timeframe}.csv")
         with open(filepath, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(
-                handle, fieldnames=list(self.CSV_COLUMNS),
-                lineterminator=os.linesep,
-            )
+            writer = csv.DictWriter(handle, fieldnames=list(self.CSV_COLUMNS), lineterminator=os.linesep)
             writer.writeheader()
             writer.writerows(rows)
-        self.log(f"💾 Saved to {filepath}")
+        self.mcp_client._log(f"💾 Saved to {filepath}")
+
+    def wipe_data_folder(self):
+        if os.path.isdir(self.data_folder_path):
+            shutil.rmtree(self.data_folder_path)
+            self.mcp_client._log(f"🧹 Removed {self.data_folder_path}")
+        else:
+            self.mcp_client._log(f"🧹 No existing data folder at {self.data_folder_path}")
+
+    def fetch_single(self, symbol):
+        tfs = self.selected_timeframes
+        if not tfs:
+            raise RuntimeError("Fetch: no timeframe selected")
+        self.wipe_data_folder()
+        for tf in tfs:
+            data = self.fetch_rates(symbol, tf)
+            if data:
+                self._save_to_csv(symbol, tf, data)
+            time.sleep(0.1)
+
+    def fetch_all(self):
+        symbols = self.fetch_symbols()
+        symbols = self.mcp_client.filter_symbols(symbols)
+        if not symbols:
+            raise RuntimeError("Fetch: no Market Watch symbols available")
+        tfs = self.selected_timeframes
+        if not tfs:
+            raise RuntimeError("Fetch: no timeframe selected")
+        self.wipe_data_folder()
+        for idx, symbol in enumerate(symbols, 1):
+            self.mcp_client._log(f"📈 {idx}/{len(symbols)}: {symbol}")
+            for tf in tfs:
+                data = self.fetch_rates(symbol, tf)
+                if data:
+                    self._save_to_csv(symbol, tf, data)
+                time.sleep(0.1)
+            time.sleep(0.2)
+        self.mcp_client._log(f"✅ Fetch complete: {len(symbols)} symbols")
+
+    def scan_available_bars(self):
+        symbols = self.fetch_symbols()
+        symbols = self.mcp_client.filter_symbols(symbols)
+        if not symbols:
+            raise RuntimeError("Available Bars: no Market Watch symbols available")
+        tfs = self.selected_timeframes
+        if not tfs:
+            raise RuntimeError("Available Bars: no timeframe selected")
+        self.mcp_client._log(
+            f"🔍 Scanning available bars for {len(symbols)} symbols "
+            f"{self.date_from:%Y-%m-%d} → {(self.date_to - timedelta(days=1)):%Y-%m-%d}")
+        header = "TF:" + "".join(" " * ((self.TABLE_COL_WIDTH - len(tf)) // 2) + tf for tf in self.TIMEFRAME_ORDER)
+        self.mcp_client._log(header)
+        for idx, symbol in enumerate(symbols, 1):
+            counts = {}
+            for tf in tfs:
+                data = self.fetch_rates(symbol, tf)
+                counts[tf] = len(data)
+                time.sleep(0.05)
+            row = symbol.ljust(12)
+            for tf in self.TIMEFRAME_ORDER:
+                n = counts.get(tf, 0)
+                text = self._fmt_bars(n) if n > 0 else "N/A"
+                row += " " * (self.TABLE_COL_WIDTH - len(text)) + text
+            self.mcp_client._log(f"{idx}/{len(symbols)} {row}")
+            time.sleep(0.1)
+        self.mcp_client._log(f"✅ Available bars scan complete: {len(symbols)} symbols")
+
+    @staticmethod
+    def _fmt_bars(n):
+        if n >= 1_000_000:
+            return f"{n / 1_000_000:.1f}M"
+        if n >= 1_000:
+            return f"{n / 1_000:.1f}K"
+        return str(n)
 
 
-class Mt5Fetch(ctk.CTk):
-    """Top-level application window; owns frames, wiring, and lifecycle."""
+class Mt5FetchMcpGUI(ctk.CTk):
+    """Top-level application window; owns all GUI code and lifecycle."""
 
-    TITLE = "MT5 Fetch MCP"
-    MIN_WIDTH = Config.WINDOW_WIDTH
-    MIN_HEIGHT = 500
+    TITLE = "MT5 Fetch MCP - Copyright Su Nie | BSD-3C License | https://github.com/can87683"
     APPEARANCE = "dark"
     THEME = "blue"
-    BG_COLOR = "#1a1a1a"
+    BG_COLOR = "#1c1c1c"
+    TITLE_FONT = ("TkDefaultFont", 14, "bold")
+    TITLE_COLOR = "#ffff00"
+    UI_FONT = ("TkDefaultFont", 12)
+    TEXT_COLOR = "#ffffff"
+    BUTTON_FG = "white"
+    BUTTON_BG = "blue"
+    BUTTON_BORDER_WIDTH = 2
+    BUTTON_ROUNDNESS = 5
+    BUTTON_FONT = ("TkDefaultFont", 12, "bold")
+    LOG_FONT = ("Consolas", 10)
+    LOG_BG_COLOR = "black"
+    LOG_TAIL_CHARS = 500000
+    LOG_AUTOSCROLL = True
+    COLOR_STATUS_OK = "#4CAF50"
+    COLOR_STATUS_BAD = "#F44336"
+    COLOR_ALL_BTN = "#4285F4"
+    COLOR_ALL_BTN_TEXT = "yellow"
+    COLOR_SINGLE_BTN = "#E67E22"
+    COLOR_SINGLE_BTN_TEXT = "white"
 
     def __init__(self):
         super().__init__()
-
         self.ini_path = Config.INI_FILE
-
         ctk.set_appearance_mode(self.APPEARANCE)
         ctk.set_default_color_theme(self.THEME)
-
         self.title(self.TITLE)
-        self.minsize(self.MIN_WIDTH, self.MIN_HEIGHT)
-        self.resizable(True, True)
+        self.resizable(False, False)
         self.configure(fg_color=self.BG_COLOR)
 
         saved_x, saved_y = Config.load_window_geometry(self.ini_path)
@@ -2033,101 +1055,551 @@ class Mt5Fetch(ctk.CTk):
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self.log_frame = LogFrame(self)
-        self.log_frame.grid(
-            row=2, column=0, sticky="nsew", padx=6, pady=(3, 6),
-        )
+        self._build_bottom_log()
+        self._build_connection_frame()
+        self._build_fetch_frame()
 
-        self.mcp_frame = Mt5McpClient(
-            self,
-            config_path=self.ini_path,
-            log_callback=self.log_frame.append,
-        )
-        self.mcp_frame.grid(
-            row=0, column=0, sticky="ew", padx=6, pady=(6, 3),
-        )
+        self.mcp_client = Mt5McpClient(config_path=self.ini_path)
+        self.mcp_client.log_callback = self._log_append
+        self.mcp_client.on_connect_success = lambda: self.after(0, self._on_mcp_connected)
 
-        self.fetch_frame = Mt5FetchData(
-            self,
-            mcp_client=self.mcp_frame,
-            config_path=self.ini_path,
-            log_callback=self.log_frame.append,
-        )
-        self.fetch_frame.grid(
-            row=1, column=0, sticky="ew", padx=6, pady=3,
-        )
-
-        original_update = self.mcp_frame._update_connection_status
-
-        def wrapped_update(connected):
-            original_update(connected)
-            if connected:
-                self.fetch_frame.refresh_symbols_btn.configure(state="normal")
-                self.fetch_frame.fetch_all_btn.configure(state="normal")
-                self.fetch_frame.fetch_single_btn.configure(state="normal")
-                self.after(300, self._after_connected)
-            else:
-                self.fetch_frame.refresh_symbols_btn.configure(state="disabled")
-                self.fetch_frame.fetch_all_btn.configure(state="disabled")
-                self.fetch_frame.fetch_single_btn.configure(state="disabled")
-
-        self.mcp_frame._update_connection_status = wrapped_update
+        self.fetch_data = Mt5FetchData(self.mcp_client, config_path=self.ini_path)
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._start_auto_connect()
+
+    # ------------------------------------------------------------------
+    # Geometry
+    # ------------------------------------------------------------------
 
     def _apply_geometry(self, saved_x, saved_y):
         width = Config.WINDOW_WIDTH
         height = Config.WINDOW_HEIGHT
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
-
         if saved_x is None or saved_y is None:
             x = (screen_w - width) // 2
             y = (screen_h - height) // 2
         else:
             x, y = saved_x, saved_y
-
         x = max(0, min(x, screen_w - width))
         y = max(0, min(y, screen_h - height))
-
         self.geometry(f"{width}x{height}+{x}+{y}")
 
-    def report_callback_exception(self, exc_type, exc_value, exc_tb):
-        self.log_frame.append(f"❌ {exc_type.__name__}: {exc_value}")
+    # ------------------------------------------------------------------
+    # Bottom log frame (only log widget)
+    # ------------------------------------------------------------------
+
+    def _build_bottom_log(self):
+        log_frame = ctk.CTkFrame(self, border_width=2, border_color=Config.COLOR_BORDER, fg_color=self.BG_COLOR)
+        log_frame.grid(row=2, column=0, sticky="nsew", padx=2, pady=(2, 2))
+
+        ctk.CTkLabel(log_frame, text="Log", font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w").pack(fill="x", padx=2, pady=(2, 2))
+
+        self.log_text = ctk.CTkTextbox(log_frame, font=self.LOG_FONT, wrap="word", border_width=0, fg_color=self.LOG_BG_COLOR)
+        self.log_text.pack(fill="both", expand=True, padx=2, pady=(0, 2))
+        self.log_text.configure(state="disabled")
+
+        menu = tk.Menu(self.log_text, tearoff=0)
+        menu.add_command(label="Copy", command=self._log_copy)
+        menu.add_command(label="Clear", command=self._log_clear)
+        self.log_text.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+
+    def _log_append(self, message):
+        box = self.log_text
+        box.configure(state="normal")
+        at_bottom = box.yview()[1] >= 0.999
+        box.insert("end", f"{message}\n")
+        lines = int(box.index("end-1c").split(".")[0])
+        if lines > Config.LOG_MAX_LINES:
+            box.delete("1.0", f"{lines - Config.LOG_MAX_LINES}.0")
+        if at_bottom and self.LOG_AUTOSCROLL:
+            box.see("end")
+        box.configure(state="disabled")
+
+    def _log_copy(self):
+        text = (self.log_text.selection_get() if self.log_text.tag_ranges("sel")
+                else self.log_text.get("1.0", "end-1c"))
+        self.clipboard_clear()
+        self.clipboard_append(text)
+
+    def _log_clear(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    # ------------------------------------------------------------------
+    # Connection frame
+    # ------------------------------------------------------------------
+
+    def _build_connection_frame(self):
+        conn_frame = ctk.CTkFrame(self, border_width=2, border_color=Config.COLOR_BORDER, fg_color=self.BG_COLOR)
+        conn_frame.grid(row=0, column=0, sticky="ew", padx=2, pady=(2, 2))
+
+        ctk.CTkLabel(conn_frame, text="MT5 MCP Connection", font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w").pack(fill="x", padx=2, pady=2)
+
+        ip_row = ctk.CTkFrame(conn_frame, fg_color=self.BG_COLOR, border_width=2)
+        ip_row.pack(fill="x", padx=0, pady=0)
+        ip_row.pack_propagate(False)
+        ip_row.configure(height=34)
+
+        ctk.CTkLabel(ip_row, text="Server IP:", font=self.UI_FONT, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+        self.server_ip_var = ctk.StringVar(value=self.mcp_client.server_ip if hasattr(self, 'mcp_client') else "127.0.0.1")
+        ctk.CTkEntry(ip_row, textvariable=self.server_ip_var, width=90, font=self.UI_FONT, border_width=2, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+
+        ctk.CTkLabel(ip_row, text="Port:", font=self.UI_FONT, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+        self.port_var = ctk.StringVar(value="22346")
+        ctk.CTkEntry(ip_row, textvariable=self.port_var, width=70, font=self.UI_FONT, border_width=2, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+
+        ctk.CTkLabel(ip_row, text="Endpoint:", font=self.UI_FONT, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+        self.endpoint_var = ctk.StringVar(value="/mcp")
+        ctk.CTkEntry(ip_row, textvariable=self.endpoint_var, width=70, font=self.UI_FONT, border_width=2, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+
+        token_row = ctk.CTkFrame(conn_frame, fg_color=self.BG_COLOR, border_width=2)
+        token_row.pack(fill="x", padx=0, pady=0)
+        token_row.pack_propagate(False)
+        token_row.configure(height=34)
+
+        ctk.CTkLabel(token_row, text="Token:", font=self.UI_FONT, text_color=self.TEXT_COLOR).pack(side="left", padx=2)
+        self.token_var = ctk.StringVar(value="")
+        self.token_entry = ctk.CTkEntry(token_row, textvariable=self.token_var, show="*", font=self.UI_FONT, border_width=2, text_color=self.TEXT_COLOR)
+        self.token_entry.pack(side="left", fill="x", expand=True, padx=2)
+
+        self.token_visible = False
+        self.token_toggle = ctk.CTkButton(token_row, text="👁", width=30, font=self.UI_FONT, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS, command=self._toggle_token)
+        self.token_toggle.pack(side="left", padx=2)
+
+        ctk.CTkButton(token_row, text="🧹 Clean", width=70, font=self.UI_FONT, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS, command=self._clean_token).pack(side="left", padx=2)
+        ctk.CTkButton(token_row, text="💾 Save", width=70, font=self.UI_FONT, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS, command=self._save_token).pack(side="left", padx=2)
+        ctk.CTkButton(token_row, text="🗑", width=30, font=self.UI_FONT, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS, command=self._clear_saved_token).pack(side="left", padx=2)
+
+        options_row = ctk.CTkFrame(conn_frame, fg_color=self.BG_COLOR, border_width=2)
+        options_row.pack(fill="x", padx=0, pady=0)
+        options_row.pack_propagate(False)
+        options_row.configure(height=34)
+
+        self.market_watch_only_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(options_row, text="Market Watch Only", variable=self.market_watch_only_var, font=self.UI_FONT, text_color=self.TEXT_COLOR, command=self._on_options_change).pack(side="left", padx=(2, 12))
+
+        self.blacklist_enabled_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(options_row, text="Blacklist:", variable=self.blacklist_enabled_var, font=self.UI_FONT, text_color=self.TEXT_COLOR, command=self._on_options_change).pack(side="left", padx=2)
+
+        self.blacklist_var = ctk.StringVar(value="")
+        bl_entry = ctk.CTkEntry(options_row, textvariable=self.blacklist_var, font=self.UI_FONT, border_width=2, text_color=self.TEXT_COLOR, placeholder_text="SYMBOL1,SYMBOL2,SYMBOL3")
+        bl_entry.pack(side="left", fill="x", expand=True, padx=2)
+        bl_entry.bind("<Return>", lambda e: self._on_blacklist_edit())
+        bl_entry.bind("<FocusOut>", lambda e: self._on_blacklist_edit())
+
+        btn_row = ctk.CTkFrame(conn_frame, fg_color=self.BG_COLOR, border_width=2)
+        btn_row.pack(fill="x", padx=0, pady=0)
+        btn_row.pack_propagate(False)
+        btn_row.configure(height=34)
+
+        self.auto_connect_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(btn_row, text="Auto Connect", variable=self.auto_connect_var, font=self.UI_FONT, text_color=self.TEXT_COLOR, command=self._on_auto_connect_change).pack(side="left", padx=2)
+
+        self.connect_btn = ctk.CTkButton(btn_row, text="Connect", command=self._manual_connect, width=100, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, font=self.BUTTON_FONT, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS)
+        self.connect_btn.pack(side="left", padx=2)
+
+        ctk.CTkButton(btn_row, text="List Capabilities", command=self._list_mcp_tools, width=130, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, font=self.BUTTON_FONT, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS).pack(side="left", padx=2)
+        ctk.CTkButton(btn_row, text="Symbols", command=self._show_marketwatch_symbols, width=80, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, font=self.BUTTON_FONT, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS).pack(side="left", padx=2)
+        ctk.CTkButton(btn_row, text="Schema", command=self._show_tool_schemas, width=80, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, font=self.BUTTON_FONT, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS).pack(side="left", padx=2)
+        ctk.CTkButton(btn_row, text="Clear Log", command=self._log_clear, width=80, fg_color=self.BUTTON_BG, text_color=self.BUTTON_FG, font=self.BUTTON_FONT, border_width=self.BUTTON_BORDER_WIDTH, corner_radius=self.BUTTON_ROUNDNESS).pack(side="left", padx=2)
+
+        self.conn_status_dot = ctk.CTkLabel(btn_row, text="●", text_color=self.COLOR_STATUS_BAD, font=self.UI_FONT)
+        self.conn_status_dot.pack(side="left", padx=6)
+
+    # ------------------------------------------------------------------
+    # Fetch Data frame
+    # ------------------------------------------------------------------
+
+    def _build_fetch_frame(self):
+        fetch_frame = ctk.CTkFrame(self, border_width=2, border_color=Config.COLOR_BORDER, fg_color=self.BG_COLOR)
+        fetch_frame.grid(row=1, column=0, sticky="ew", padx=2, pady=2)
+
+        ctk.CTkLabel(fetch_frame, text="Fetch MT5 Data", font=self.TITLE_FONT, text_color=self.TITLE_COLOR, anchor="w").pack(fill="x", padx=2, pady=(2, 2))
+
+        folder_row = ctk.CTkFrame(fetch_frame, fg_color="transparent")
+        folder_row.pack(fill="x", padx=2, pady=2)
+        ctk.CTkButton(folder_row, text="MT5 Data Folder", font=self.UI_FONT, command=self._select_data_folder).pack(side="left", padx=2)
+        self.data_folder_label = ctk.CTkLabel(folder_row, text="", font=self.UI_FONT, anchor="w")
+        self.data_folder_label.pack(side="left", padx=2, fill="x", expand=True)
+
+        date_row = ctk.CTkFrame(fetch_frame, fg_color="transparent")
+        date_row.pack(fill="x", padx=2, pady=2)
+        ctk.CTkLabel(date_row, text="From", font=self.UI_FONT, anchor="w").pack(side="left", padx=(2, 4))
+        self.from_year = ctk.CTkEntry(date_row, width=54, font=self.UI_FONT, border_width=2); self.from_year.pack(side="left", padx=1)
+        ctk.CTkLabel(date_row, text="-", font=self.UI_FONT).pack(side="left", padx=1)
+        self.from_month = ctk.CTkEntry(date_row, width=40, font=self.UI_FONT, border_width=2); self.from_month.pack(side="left", padx=1)
+        ctk.CTkLabel(date_row, text="-", font=self.UI_FONT).pack(side="left", padx=1)
+        self.from_day = ctk.CTkEntry(date_row, width=40, font=self.UI_FONT, border_width=2); self.from_day.pack(side="left", padx=1)
+        ctk.CTkLabel(date_row, text="   ", font=self.UI_FONT).pack(side="left")
+        ctk.CTkLabel(date_row, text="To", font=self.UI_FONT, anchor="w").pack(side="left", padx=(4, 4))
+        self.to_year = ctk.CTkEntry(date_row, width=54, font=self.UI_FONT, border_width=2); self.to_year.pack(side="left", padx=1)
+        ctk.CTkLabel(date_row, text="-", font=self.UI_FONT).pack(side="left", padx=1)
+        self.to_month = ctk.CTkEntry(date_row, width=40, font=self.UI_FONT, border_width=2); self.to_month.pack(side="left", padx=1)
+        ctk.CTkLabel(date_row, text="-", font=self.UI_FONT).pack(side="left", padx=1)
+        self.to_day = ctk.CTkEntry(date_row, width=40, font=self.UI_FONT, border_width=2); self.to_day.pack(side="left", padx=1)
+        self.available_bars_btn = ctk.CTkButton(date_row, text="Available Bars", width=110, command=self._show_available_bars, fg_color=self.COLOR_SINGLE_BTN, text_color=self.COLOR_SINGLE_BTN_TEXT, font=self.BUTTON_FONT, state="disabled")
+        self.available_bars_btn.pack(side="left", padx=(8, 2))
+
+        action_row = ctk.CTkFrame(fetch_frame, fg_color="transparent")
+        action_row.pack(fill="x", padx=2, pady=2)
+        self.fetch_all_btn = ctk.CTkButton(action_row, text="All", width=50, command=self._fetch_all_symbols, fg_color=self.COLOR_ALL_BTN, text_color=self.COLOR_ALL_BTN_TEXT, font=self.BUTTON_FONT, state="disabled")
+        self.fetch_all_btn.pack(side="left", padx=2)
+        self.fetch_single_btn = ctk.CTkButton(action_row, text="Single", width=70, command=self._fetch_single_symbol, fg_color=self.COLOR_SINGLE_BTN, text_color=self.COLOR_SINGLE_BTN_TEXT, font=self.BUTTON_FONT, state="disabled")
+        self.fetch_single_btn.pack(side="left", padx=2)
+        ctk.CTkLabel(action_row, text="Symbol:", font=self.UI_FONT).pack(side="left", padx=2)
+        self.symbol_combo = ctk.CTkComboBox(action_row, width=100, state="readonly", border_width=2, font=self.UI_FONT, dropdown_font=self.UI_FONT, command=lambda _: None)
+        self.symbol_combo.pack(side="left", fill="x", expand=True, padx=2)
+        self.symbol_combo.set("Select Symbol")
+        self.refresh_symbols_btn = ctk.CTkButton(action_row, text="↻", width=32, command=self._refresh_symbols, font=self.UI_FONT, state="disabled")
+        self.refresh_symbols_btn.pack(side="left", padx=2)
+
+        tf_row = ctk.CTkFrame(fetch_frame, fg_color="transparent")
+        tf_row.pack(fill="x", padx=2, pady=2)
+        ctk.CTkLabel(tf_row, text="TF:", width=30, font=self.UI_FONT).pack(side="left", padx=2)
+        self.timeframe_vars = {}
+        for tf in Mt5FetchData.TIMEFRAME_ORDER:
+            var = ctk.BooleanVar(value=True)
+            self.timeframe_vars[tf] = var
+            ctk.CTkCheckBox(tf_row, text=tf, width=60, variable=var, font=self.UI_FONT, border_width=2).pack(side="left", padx=2, fill="x", expand=True)
+
+    # ------------------------------------------------------------------
+    # Sync GUI vars to pure-python objects after construction
+    # ------------------------------------------------------------------
+
+    def _sync_gui_to_backend(self):
+        self.server_ip_var.set(self.mcp_client.server_ip)
+        self.port_var.set(self.mcp_client.port)
+        self.endpoint_var.set(self.mcp_client.endpoint)
+        self.token_var.set(self.mcp_client.token)
+        self.auto_connect_var.set(self.mcp_client.auto_connect)
+        self.market_watch_only_var.set(self.mcp_client.market_watch_only)
+        self.blacklist_enabled_var.set(self.mcp_client.blacklist_enabled)
+        self.blacklist_var.set(self.mcp_client.blacklist_raw)
+        self.data_folder_label.configure(text=self.fetch_data.data_folder_path)
+        fy = self.fetch_data.date_from
+        ty = self.fetch_data.date_to - timedelta(days=1)
+        self.from_year.delete(0, "end"); self.from_year.insert(0, f"{fy.year:04d}")
+        self.from_month.delete(0, "end"); self.from_month.insert(0, f"{fy.month:02d}")
+        self.from_day.delete(0, "end"); self.from_day.insert(0, f"{fy.day:02d}")
+        self.to_year.delete(0, "end"); self.to_year.insert(0, f"{ty.year:04d}")
+        self.to_month.delete(0, "end"); self.to_month.insert(0, f"{ty.month:02d}")
+        self.to_day.delete(0, "end"); self.to_day.insert(0, f"{ty.day:02d}")
+        for tf in Mt5FetchData.TIMEFRAME_ORDER:
+            self.timeframe_vars[tf].set(tf in self.fetch_data.selected_timeframes)
+
+    # ------------------------------------------------------------------
+    # Auto-connect timer
+    # ------------------------------------------------------------------
+
+    def _start_auto_connect(self):
+        self._sync_gui_to_backend()
+        self._auto_connect_job = self.after(Mt5McpClient.AUTO_CONNECT_DELAY_MS, self._auto_connect_check)
+
+    def _auto_connect_check(self):
+        self._auto_connect_job = None
+        if self.auto_connect_var.get() and not self.mcp_client.connected:
+            self._manual_connect()
+        self._auto_connect_job = self.after(Mt5McpClient.AUTO_CONNECT_INTERVAL_MS, self._auto_connect_check)
+
+    # ------------------------------------------------------------------
+    # Connection control
+    # ------------------------------------------------------------------
+
+    def _push_gui_to_client(self):
+        self.mcp_client.configure_connection(
+            self.server_ip_var.get().strip(),
+            self.port_var.get().strip(),
+            self.endpoint_var.get().strip(),
+            self.token_var.get().strip())
+        self.mcp_client.auto_connect = self.auto_connect_var.get()
+        self.mcp_client.market_watch_only = self.market_watch_only_var.get()
+        self.mcp_client.blacklist_enabled = self.blacklist_enabled_var.get()
+        self.mcp_client.blacklist_raw = self.blacklist_var.get()
+
+    def _manual_connect(self):
+        if self.mcp_client.connected:
+            self.mcp_client.mcp_disconnect()
+            self._update_connection_status(False)
+            self._log_append("MCP disconnected")
+            return
+        self._push_gui_to_client()
+        self.connect_btn.configure(state="disabled")
+        def worker():
+            success = self.mcp_client.mcp_connect()
+            self.after(0, lambda: self._finish_connect(success))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_connect(self, success):
+        self.connect_btn.configure(state="normal")
+        self._update_connection_status(success)
+
+    def _update_connection_status(self, connected):
+        if connected:
+            self.conn_status_dot.configure(text_color=self.COLOR_STATUS_OK)
+            self.connect_btn.configure(text="Disconnect")
+            self.refresh_symbols_btn.configure(state="normal")
+            self.fetch_all_btn.configure(state="normal")
+            self.fetch_single_btn.configure(state="normal")
+            self.available_bars_btn.configure(state="normal")
+            self.after(300, self._after_connected)
+        else:
+            self.conn_status_dot.configure(text_color=self.COLOR_STATUS_BAD)
+            self.connect_btn.configure(text="Connect")
+            self.refresh_symbols_btn.configure(state="disabled")
+            self.fetch_all_btn.configure(state="disabled")
+            self.fetch_single_btn.configure(state="disabled")
+            self.available_bars_btn.configure(state="disabled")
+
+    def _on_mcp_connected(self):
+        self._update_connection_status(True)
 
     def _after_connected(self):
         def worker():
-            symbols = self.mcp_frame.get_marketwatch_symbols()
-            symbols = self.mcp_frame.filter_symbols(symbols)
+            symbols = self.mcp_client.get_market_watch_symbols()
+            symbols = self.mcp_client.filter_symbols(symbols)
             if symbols:
-                self.log_frame.append(f"✅ Loaded {len(symbols)} symbols")
-                self.after(
-                    0, lambda: self.fetch_frame.update_symbols(symbols),
-                )
+                self._log_append(f"✅ Loaded {len(symbols)} symbols")
+                self.after(0, lambda: self._update_symbols_dropdown(symbols))
             else:
-                self.log_frame.append(
-                    "⚠️ No symbols available after blacklist filter",
-                )
-
+                self._log_append("⚠️ No symbols available after blacklist filter")
         threading.Thread(target=worker, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Token helpers
+    # ------------------------------------------------------------------
+
+    def _toggle_token(self):
+        self.token_visible = not self.token_visible
+        if self.token_visible:
+            self.token_entry.configure(show="")
+            self.token_toggle.configure(text="🙈")
+        else:
+            self.token_entry.configure(show="*")
+            self.token_toggle.configure(text="👁")
+
+    def _clean_token(self):
+        self.token_var.set("")
+        self.token_entry.focus_set()
+        self._log_append("🧹 Token entry cleared (saved token untouched)")
+
+    def _save_token(self):
+        self._push_gui_to_client()
+        self.mcp_client.save_state()
+        self._log_append("🔑 Token saved (obfuscated)")
+
+    def _clear_saved_token(self):
+        self.token_var.set("")
+        self.mcp_client.token = ""
+        self.mcp_client.save_state()
+        self._log_append("🗑️ Saved token cleared")
+
+    # ------------------------------------------------------------------
+    # Options handlers
+    # ------------------------------------------------------------------
+
+    def _on_auto_connect_change(self):
+        self.mcp_client.auto_connect = self.auto_connect_var.get()
+        self.mcp_client.save_state()
+        self._log_append(f"Auto Connect {'enabled' if self.auto_connect_var.get() else 'disabled'}")
+
+    def _on_options_change(self):
+        self.mcp_client.market_watch_only = self.market_watch_only_var.get()
+        self.mcp_client.blacklist_enabled = self.blacklist_enabled_var.get()
+        self.mcp_client.save_state()
+        mw = "ON" if self.market_watch_only_var.get() else "OFF"
+        bl = "ON" if self.blacklist_enabled_var.get() else "OFF"
+        self._log_append(f"Market Watch Only: {mw}  |  Blacklist: {bl}")
+
+    def _on_blacklist_edit(self):
+        self.mcp_client.blacklist_raw = self.blacklist_var.get()
+        self.mcp_client.save_state()
+
+    # ------------------------------------------------------------------
+    # Tool views (write to bottom log)
+    # ------------------------------------------------------------------
+
+    def _list_mcp_tools(self):
+        if not self.mcp_client.connected:
+            self._log_append("❌ Not connected.")
+            return
+        self._log_append("Fetching server capabilities...")
+        tools = self.mcp_client.mcp_list_tools()
+        resources = self.mcp_client.mcp_list_resources()
+        prompts = self.mcp_client.mcp_list_prompts()
+        self._log_append("\n--- Server Capabilities ---")
+        self._log_append(f"\nTools ({len(tools)}):")
+        for t in tools:
+            self._log_append(f"  • {t.get('name', 'unknown')}: {t.get('description', '')}")
+        self._log_append(f"\nResources ({len(resources)}):")
+        for r in resources:
+            self._log_append(f"  • {r.get('name', r.get('uri', 'unknown'))} ({r.get('uri', '')})")
+        self._log_append(f"\nPrompts ({len(prompts)}):")
+        for p in prompts:
+            self._log_append(f"  • {p.get('name', 'unknown')}: {p.get('description', '')}")
+        self._log_append("=" * 50)
+
+    def _show_tool_schemas(self):
+        if not self.mcp_client.connected:
+            self._log_append("❌ Not connected.")
+            return
+        tools = self.mcp_client.mcp_list_tools()
+        if not tools:
+            self._log_append("❌ No tools available — connect first.")
+            return
+        self._log_append(f"Fetching schemas for {len(tools)} tools...")
+        self._log_append("\n--- Tool Schemas ---")
+        self._log_append("=" * 50)
+        for t in tools:
+            name = t.get("name", "unknown")
+            desc = t.get("description", "")
+            schema = t.get("inputSchema", {}) or {}
+            self._log_append(f"\n● {name}")
+            if desc:
+                self._log_append(f"  {desc}")
+            pretty = json.dumps(schema, indent=2, ensure_ascii=False)
+            for line in pretty.splitlines():
+                self._log_append(f"    {line}")
+        self._log_append("\n" + "=" * 50)
+
+    def _show_marketwatch_symbols(self):
+        if not self.mcp_client.connected:
+            self._log_append("❌ Not connected.")
+            return
+        mw_only = self.market_watch_only_var.get()
+        bl = self.blacklist_enabled_var.get()
+        label = "Market Watch" if mw_only else "All Symbols"
+        if bl:
+            label += " (blacklist)"
+        self._log_append(f"Fetching {label}...")
+        symbols = self.mcp_client.get_market_watch_symbols()
+        self._log_append(f"\n--- {label} ({len(symbols)}) ---")
+        if symbols:
+            self._log_append(", ".join(symbols))
+        self._log_append("=" * 50)
+
+    # ------------------------------------------------------------------
+    # Fetch actions
+    # ------------------------------------------------------------------
+
+    def _select_data_folder(self):
+        folder = filedialog.askdirectory(initialdir=self.fetch_data.data_folder_path, parent=self)
+        if folder:
+            self.fetch_data.data_folder_path = folder
+            self.data_folder_label.configure(text=folder)
+            self.fetch_data.save_config()
+
+    def _get_selected_timeframes(self):
+        return [tf for tf in Mt5FetchData.TIMEFRAME_ORDER if self.timeframe_vars[tf].get()]
+
+    def _sync_fetch_gui_to_backend(self):
+        self.fetch_data.data_folder_path = self.data_folder_label.cget("text") or self.fetch_data.data_folder_path
+        try:
+            fy = int(self.from_year.get().strip()); fm = int(self.from_month.get().strip()); fd = int(self.from_day.get().strip())
+            ty = int(self.to_year.get().strip()); tm = int(self.to_month.get().strip()); td = int(self.to_day.get().strip())
+            self.fetch_data.date_from = datetime(fy, fm, fd, tzinfo=timezone.utc)
+            self.fetch_data.date_to = datetime(ty, tm, td, tzinfo=timezone.utc) + timedelta(days=1) - timedelta(seconds=1)
+        except ValueError:
+            pass
+        self.fetch_data.selected_timeframes = self._get_selected_timeframes()
+        self.fetch_data.save_config()
+
+    def _fetch_single_symbol(self):
+        if not self.mcp_client.connected:
+            raise RuntimeError("Fetch: single not connected")
+        symbol = self.symbol_combo.get()
+        if not symbol or symbol == "Select Symbol":
+            raise RuntimeError("Fetch: no symbol selected")
+        self._sync_fetch_gui_to_backend()
+        tfs = self._get_selected_timeframes()
+        if not tfs:
+            raise RuntimeError("Fetch: no timeframe selected")
+        self._log_append(f"🚀 Fetching {symbol} {self.fetch_data.date_from:%Y-%m-%d} → {(self.fetch_data.date_to - timedelta(days=1)):%Y-%m-%d}")
+        self.fetch_all_btn.configure(state="disabled")
+        self.fetch_single_btn.configure(state="disabled")
+        self.available_bars_btn.configure(state="disabled")
+        def thread():
+            self.fetch_data.fetch_single(symbol)
+            self.after(0, lambda: self.fetch_all_btn.configure(state="normal"))
+            self.after(0, lambda: self.fetch_single_btn.configure(state="normal"))
+            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
+        threading.Thread(target=thread, daemon=True).start()
+
+    def _fetch_all_symbols(self):
+        if not self.mcp_client.connected:
+            raise RuntimeError("Fetch: all not connected")
+        self._sync_fetch_gui_to_backend()
+        tfs = self._get_selected_timeframes()
+        if not tfs:
+            raise RuntimeError("Fetch: no timeframe selected")
+        symbols = self.fetch_data.fetch_symbols()
+        symbols = self.mcp_client.filter_symbols(symbols)
+        if not symbols:
+            raise RuntimeError("Fetch: no Market Watch symbols available")
+        self._log_append(f"🚀 Fetching {len(symbols)} symbols {self.fetch_data.date_from:%Y-%m-%d} → {(self.fetch_data.date_to - timedelta(days=1)):%Y-%m-%d}")
+        self.fetch_all_btn.configure(state="disabled")
+        self.fetch_single_btn.configure(state="disabled")
+        self.available_bars_btn.configure(state="disabled")
+        def thread():
+            self.fetch_data.fetch_all()
+            self.after(0, lambda: self.fetch_all_btn.configure(state="normal"))
+            self.after(0, lambda: self.fetch_single_btn.configure(state="normal"))
+            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
+        threading.Thread(target=thread, daemon=True).start()
+
+    def _show_available_bars(self):
+        if not self.mcp_client.connected:
+            raise RuntimeError("Available Bars: not connected")
+        self._sync_fetch_gui_to_backend()
+        self.available_bars_btn.configure(state="disabled")
+        def thread():
+            self.fetch_data.scan_available_bars()
+            self.after(0, lambda: self.available_bars_btn.configure(state="normal"))
+        threading.Thread(target=thread, daemon=True).start()
+
+    def _refresh_symbols(self):
+        if not self.mcp_client.connected:
+            raise RuntimeError("Fetch: refresh symbols not connected")
+        def thread():
+            self._log_append("📋 Fetching symbols...")
+            symbols = self.fetch_data.fetch_symbols()
+            symbols = self.mcp_client.filter_symbols(symbols)
+            self.after(0, lambda: self._update_symbols_dropdown(symbols))
+            self._log_append(f"✅ Got {len(symbols)} symbols")
+        threading.Thread(target=thread, daemon=True).start()
+
+    def _update_symbols_dropdown(self, symbols):
+        filtered = sorted(set(symbols))
+        self.symbol_combo.configure(values=filtered)
+        if filtered:
+            current = self.symbol_combo.get()
+            self.symbol_combo.set(current if current in filtered else filtered[0])
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def report_callback_exception(self, exc_type, exc_value, exc_tb):
+        self._log_append(f"❌ {exc_type.__name__}: {exc_value}")
 
     def _on_close(self):
         confirmed = messagebox.askyesno(
             "Exit MT5 MCP Trading Client",
-            "Are you sure you want to quit?\n\n"
-            "Any running operations will be stopped.",
-            icon="question",
-            parent=self,
-        )
+            "Are you sure you want to quit?\n\nAny running operations will be stopped.",
+            icon="question", parent=self)
         if not confirmed:
             return
-
-        self.mcp_frame.stop()
-        self.fetch_frame.save_config()
-        self.mcp_frame.save_state()
+        if self._auto_connect_job:
+            self.after_cancel(self._auto_connect_job)
+        self.mcp_client.stop()
+        self.mcp_client.save_state()
+        self.fetch_data.save_config()
         Config.save_window_geometry(self.ini_path, self.wm_geometry())
         self.destroy()
 
 
 if __name__ == "__main__":
-    Mt5Fetch().mainloop()
+    app = Mt5FetchMcpGUI()
+    app.mainloop()
