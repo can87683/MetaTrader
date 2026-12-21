@@ -1,5 +1,5 @@
 //+---------------------------------------------+
-//|  20%_lines_XAUXUSD.mq5                      |
+//|  20%_lines_Gold.mq5                      |
 //|  Copyright Su Nie                           |
 //|  BSD-3-Clause License                       |
 //|  https://www.github.com/can87683            |
@@ -22,132 +22,130 @@ input int     FontSize = 10;                // Text Font Size
 
 double        UsedBaseValue;
 
-//+------------------------------------------------------------------+
-//| Custom indicator initialization function                         |
-//+------------------------------------------------------------------+
 int OnInit()
 {
-    DeleteAllObjects();
-
-    if(BaseValue <= 0)
-        UsedBaseValue = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    else
-        UsedBaseValue = BaseValue;
-
-    CreatePercentLines();
-    UpdateLabelPositions();
-    ChartRedraw(0);
-
+    UsedBaseValue = 0;
+    EventSetTimer(1);
+    BuildObjects();
+    Refresh();
     return(INIT_SUCCEEDED);
 }
 
-//+------------------------------------------------------------------+
-//| Deinitialization                                                 |
-//+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
-    DeleteAllObjects();
-    ChartRedraw(0);
+    EventKillTimer();
+    if(reason != REASON_CHARTCHANGE)
+    {
+        DeleteAllObjects();
+        ChartRedraw(0);
+    }
 }
 
-//+------------------------------------------------------------------+
-//| OnCalculate                                                      |
-//+------------------------------------------------------------------+
 int OnCalculate(const int rates_total, const int prev_calculated, const datetime &time[],
                 const double &open[], const double &high[], const double &low[],
                 const double &close[], const long &tick_volume[], const long &volume[],
                 const int &spread[])
 {
-    UpdateLabelPositions();
+    Refresh();
     return(rates_total);
 }
 
-//+------------------------------------------------------------------+
-//| OnChartEvent                                                     |
-//+------------------------------------------------------------------+
+void OnTimer()
+{
+    Refresh();
+}
+
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
     if(id == CHARTEVENT_CHART_CHANGE)
-    {
-        UpdateLabelPositions();
-    }
+        Refresh();
 }
 
-//+------------------------------------------------------------------+
-//| Create the objects                                               |
-//+------------------------------------------------------------------+
-void CreatePercentLines()
+double LinePrice(const int i)
 {
-    // Fix: Use a valid time anchor instead of 0 to prevent MT5 rendering culling bugs
-    datetime anchorTime = iTime(_Symbol, _Period, 0);
-    if(anchorTime == 0) anchorTime = TimeCurrent();
+    return(UsedBaseValue * (1.0 + (PercentStep / 100.0) * i));
+}
 
+bool ObjectsIntact()
+{
     for(int i = 0; i < TotalLines; i++)
     {
-        double multiplier = 1.0 + (PercentStep / 100.0) * i;
-        double linePrice = UsedBaseValue * multiplier;
-
-        string lineName  = "PLine_" + IntegerToString(i);
-        string labelName = "PLabel_" + IntegerToString(i);
-
-        if(ObjectCreate(0, lineName, OBJ_HLINE, 0, anchorTime, linePrice))
-        {
-            ObjectSetInteger(0, lineName, OBJPROP_COLOR, LineColor);
-            ObjectSetInteger(0, lineName, OBJPROP_WIDTH, LineWidth);
-            ObjectSetInteger(0, lineName, OBJPROP_BACK, true);
-            ObjectSetInteger(0, lineName, OBJPROP_SELECTABLE, false);
-        }
-
-        if(ObjectCreate(0, labelName, OBJ_LABEL, 0, 0, 0))
-        {
-            ObjectSetString(0, labelName, OBJPROP_TEXT, DoubleToString(linePrice, _Digits));
-            ObjectSetInteger(0, labelName, OBJPROP_COLOR, TextColor);
-            ObjectSetInteger(0, labelName, OBJPROP_FONTSIZE, FontSize);
-            ObjectSetString(0, labelName, OBJPROP_FONT, "Arial Bold");
-            ObjectSetInteger(0, labelName, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-            ObjectSetInteger(0, labelName, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
-            ObjectSetInteger(0, labelName, OBJPROP_SELECTABLE, false);
-        }
+        if(ObjectFind(0, "PLine_" + IntegerToString(i)) < 0) return(false);
+        if(ObjectFind(0, "PLabel_" + IntegerToString(i)) < 0) return(false);
     }
+    return(true);
 }
 
-//+------------------------------------------------------------------+
-//| Update position logic                                            |
-//+------------------------------------------------------------------+
-void UpdateLabelPositions()
+void BuildObjects()
 {
-    int x_pix, y_pix;
-    datetime currentTime = iTime(_Symbol, _Period, 0);
-    if(currentTime == 0) currentTime = TimeCurrent();
+    if(UsedBaseValue <= 0)
+    {
+        if(BaseValue > 0)
+            UsedBaseValue = BaseValue;
+        else if(ObjectGetString(0, "PLine_0", OBJPROP_TEXT) == _Symbol)
+            UsedBaseValue = ObjectGetDouble(0, "PLine_0", OBJPROP_PRICE);
+        else
+            UsedBaseValue = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    }
+    if(UsedBaseValue <= 0) return;   // no quote yet, timer retries
 
     for(int i = 0; i < TotalLines; i++)
     {
         string lineName  = "PLine_" + IntegerToString(i);
         string labelName = "PLabel_" + IntegerToString(i);
 
-        if(ObjectFind(0, lineName) >= 0)
-        {
-            double price = ObjectGetDouble(0, lineName, OBJPROP_PRICE);
+        if(ObjectFind(0, lineName) < 0)
+            ObjectCreate(0, lineName, OBJ_HLINE, 0, 0, LinePrice(i));
+        ObjectSetDouble(0, lineName, OBJPROP_PRICE, LinePrice(i));
+        ObjectSetString(0, lineName, OBJPROP_TEXT, _Symbol);
+        ObjectSetInteger(0, lineName, OBJPROP_COLOR, LineColor);
+        ObjectSetInteger(0, lineName, OBJPROP_WIDTH, LineWidth);
+        ObjectSetInteger(0, lineName, OBJPROP_BACK, true);
+        ObjectSetInteger(0, lineName, OBJPROP_SELECTABLE, false);
+        ObjectSetInteger(0, lineName, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
 
-            if(ChartTimePriceToXY(0, 0, currentTime, price, x_pix, y_pix))
-            {
-                ObjectSetInteger(0, labelName, OBJPROP_XDISTANCE, TextDistanceFromRight);
-                ObjectSetInteger(0, labelName, OBJPROP_YDISTANCE, y_pix - TextOffsetPixels);
-                ObjectSetInteger(0, labelName, OBJPROP_HIDDEN, false);
-            }
-            else
-            {
-                // Hide label if coordinate conversion fails (e.g., price temporarily out of view)
-                ObjectSetInteger(0, labelName, OBJPROP_HIDDEN, true);
-            }
+        if(ObjectFind(0, labelName) < 0)
+            ObjectCreate(0, labelName, OBJ_LABEL, 0, 0, 0);
+        ObjectSetString(0, labelName, OBJPROP_TEXT, DoubleToString(LinePrice(i), _Digits));
+        ObjectSetString(0, labelName, OBJPROP_FONT, "Arial Bold");
+        ObjectSetInteger(0, labelName, OBJPROP_FONTSIZE, FontSize);
+        ObjectSetInteger(0, labelName, OBJPROP_COLOR, TextColor);
+        ObjectSetInteger(0, labelName, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+        ObjectSetInteger(0, labelName, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
+        ObjectSetInteger(0, labelName, OBJPROP_XDISTANCE, TextDistanceFromRight);
+        ObjectSetInteger(0, labelName, OBJPROP_SELECTABLE, false);
+        ObjectSetInteger(0, labelName, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+    }
+}
+
+void Refresh()
+{
+    if(!ObjectsIntact())
+        BuildObjects();
+    if(UsedBaseValue <= 0) return;
+
+    double priceMin = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+    double priceMax = ChartGetDouble(0, CHART_PRICE_MAX, 0);
+    long   height   = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+    if(priceMax <= priceMin) return; // chart not laid out yet
+
+    for(int i = 0; i < TotalLines; i++)
+    {
+        string labelName = "PLabel_" + IntegerToString(i);
+        double price     = LinePrice(i);
+
+        if(price >= priceMin && price <= priceMax)
+        {
+            int y = (int)MathRound((priceMax - price) / (priceMax - priceMin) * (height - 1));
+            ObjectSetInteger(0, labelName, OBJPROP_YDISTANCE, y - TextOffsetPixels);
+            ObjectSetInteger(0, labelName, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
         }
+        else
+            ObjectSetInteger(0, labelName, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
     }
     ChartRedraw(0);
 }
 
-//+------------------------------------------------------------------+
-//| Cleanup                                                          |
-//+------------------------------------------------------------------+
 void DeleteAllObjects()
 {
     ObjectsDeleteAll(0, "PLine_");
